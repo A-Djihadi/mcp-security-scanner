@@ -9,7 +9,7 @@ sanitizers) live in one place — see ``mcpsec/taint/analyzer.py``.
 from __future__ import annotations
 
 from ..model import Finding, SourceLocation, Target, TargetKind
-from ..taint import analyze_python
+from ..taint import TaintFinding, analyze_python
 
 
 class _FlowRule:
@@ -25,7 +25,7 @@ class _FlowRule:
         return [
             Finding(
                 rule_id=tf.rule_id,
-                level="note" if is_test and not tf.in_tool else self.level,
+                level=self._level(tf, is_test),
                 message=f"{tf.message} (test code)" if is_test else tf.message,
                 location=SourceLocation(
                     path=target.location.path,
@@ -39,6 +39,11 @@ class _FlowRule:
             for tf in analyze_python(source)
             if tf.rule_id == self.id
         ]
+
+    def _level(self, finding: TaintFinding, is_test: bool) -> str:
+        if is_test and not finding.in_tool:
+            return "note"
+        return "warning" if finding.unsure else self.level
 
 
 class FLOWShellInjection(_FlowRule):

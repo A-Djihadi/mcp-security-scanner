@@ -1,0 +1,723 @@
+"""Reads one function body in order, tracking what each variable may hold.
+
+Every node is visited, whatever its type: a construct nothing special is known
+about passes on the taint of its parts. Branches are read apart and merged, so a
+value that is replaced or protected on every path is no longer tainted.
+"""
+
+from __future__ import annotations
+
+import ast
+from typing import TYPE_CHECKING, NamedTuple
+
+from .argv import Arg, Argv, runs_tainted_code
+from .module import Callee, Function
+from .names import (
+    ARGV_SINKS,
+    BUILDER_METHODS,
+    EXEC_SINKS,
+    RAW_METHODS,
+    SHELL_SINKS,
+    SQL_KEYWORDS,
+    SQL_SINKS,
+    dotted_name,
+    names_a_database,
+    reads_as_sql,
+)
+from .values import (
+    BUILT,
+    CLEAN,
+    CODE,
+    DATABASE,
+    FROM_PARAM,
+    SHELL,
+    SOURCE,
+    SQL,
+    SQL_TEXT,
+    TABLE,
+    TAINT,
+    UNKNOWN,
+    Value,
+    as_list,
+    as_own,
+    as_param,
+    carries,
+    concat,
+    join,
+    without,
+)
+
+if TYPE_CHECKING:
+    from .analyzer import Program
+
+#: ``shell`` is the ninth positional parameter of ``subprocess.Popen``.
+_SHELL_POSITION = 8
+
+#: What a part passes on to the expression that contains it.
+_CONTENT = TAINT | SQL_TEXT
+
+#: Methods that add their arguments to the container they are called on.
+_ADDERS = frozenset(
+    {"add", "append", "appendleft", "extend", "extendleft", "insert", "setdefault", "update"}
+)
+#: Methods that leave a list as it is. Any other one makes its content unknown.
+_READERS = frozenset({"copy", "count", "index"})
+
+_MESSAGES = {
+    "FLOW-shell-injection": 'possibly tainted value reaches shell sink "{sink}"',
+    "FLOW-argument-injection": (
+        'possibly tainted value is an argument of a fixed program started by "{sink}" '
+        "without a shell: not a shell injection, but the program may read it as an option"
+    ),
+    "FLOW-sql-injection": 'possibly tainted value reaches SQL sink "{sink}"',
+    "FLOW-code-eval": 'possibly tainted value reaches code-eval sink "{sink}"',
+}
+_PROGRAM_MESSAGE = 'possibly tainted value may choose the program or the code run by "{sink}"'
+_UNSURE_MESSAGE = (
+    'possibly tainted value is given to "{sink}": a SQL injection if this object is a '
+    "database, which nothing in this file shows"
+)
+
+Env = dict[str, Value]
+Keywords = list[tuple[str | None, Value]]
+
+
+class Hit(NamedTuple):
+    """A tainted value reaching the sink called by ``node``."""
+
+    node: ast.Call
+    rule_id: str
+    message: str
+    unsure: bool  # the sink itself is a guess
+
+
+class Walker:
+    def __init__(self, program: Program, function: Function) -> None:
+        self.program = program
+        self.module = program.module
+        self.names = program.module.names
+        self.function = function
+        self.returns = CLEAN
+        self.hits: dict[tuple[int, int, str], Hit] = {}
+        params = program.states[function.index].params
+        self.env: Env = {name: params.get(name, CLEAN) for name in function.params}
+        self._outer: list[Env] = []  # variables of the functions around this one
+        while function.index:
+            function = self.module.functions[function.parent]
+            self._outer.append(program.states[function.index].variables)
+        self._loops: list[list[Env]] = []  # variables at each break and continue
+
+    def run(self) -> None:
+        self._body(self.function.node.body)
+
+    # variables ---------------------------------------------------------------
+
+    def _stored(self, name: str) -> Value | None:
+        if (value := self.env.get(name)) is not None:
+            return value
+        for env in self._outer:
+            if (value := env.get(name)) is not None:
+                return as_own(value)
+        return None
+
+    def _merge(self, ends: list[Env]) -> None:
+        """Continue with what any of the paths leaves behind."""
+        merged = dict(ends[0])
+        for env in ends[1:]:
+            for name, value in env.items():
+                merged[name] = join(merged[name], value) if name in merged else value
+        self.env = merged
+
+    # statements ----------------------------------------------------------------
+
+    def _body(self, body: list[ast.stmt]) -> bool:
+        """Visit statements in order. True when their end cannot be reached."""
+        left = False
+        for stmt in body:
+            left = self._stmt(stmt) or left
+        return left
+
+    def _stmt(self, stmt: ast.stmt) -> bool:
+        match stmt:
+            case ast.Expr():
+                if not isinstance(stmt.value, ast.Constant):
+                    self._eval(stmt.value)
+            case ast.Assign():
+                self._assign_all(stmt.targets, stmt.value)
+            case ast.AnnAssign():
+                if stmt.value is not None:
+                    self._assign_all([stmt.target], stmt.value)
+            case ast.AugAssign():
+                self._augment(stmt)
+            case ast.Return():
+                if stmt.value is not None:
+                    self.returns = join(self.returns, self._eval(stmt.value))
+                return True
+            case ast.Raise():
+                self._parts(stmt)
+                return True
+            case ast.Break() | ast.Continue():
+                if self._loops:
+                    self._loops[-1].append(dict(self.env))
+                return True
+            case ast.If():
+                return self._if(stmt)
+            case ast.For() | ast.AsyncFor() | ast.While():
+                self._loop(stmt)
+            case ast.Try() | ast.TryStar():
+                return self._try(stmt)
+            case ast.With() | ast.AsyncWith():
+                for item in stmt.items:
+                    value = self._eval(item.context_expr)
+                    if item.optional_vars is not None:
+                        self._assign(item.optional_vars, value)
+                return self._body(stmt.body)
+            case ast.Match():
+                return self._match(stmt)
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                self._definition(stmt)
+            case ast.ClassDef():
+                for node in (*stmt.decorator_list, *stmt.bases, *stmt.keywords):
+                    self._part(node)
+                around = dict(self.env)
+                self._body(stmt.body)
+                self.env = around
+            case _:
+                self._parts(stmt)
+        return False
+
+    def _if(self, stmt: ast.If) -> bool:
+        self._eval(stmt.test)
+        start, ends = self.env, []
+        for body in (stmt.body, stmt.orelse):
+            self.env = dict(start)
+            if not self._body(body):
+                ends.append(self.env)
+        self._merge(ends or [start])
+        return not ends
+
+    def _loop(self, stmt: ast.For | ast.AsyncFor | ast.While) -> None:
+        # Twice: what the end of the body leaves reaches its start. Once is enough
+        # inside a loop that is itself read twice.
+        rounds = 1 if self._loops else 2
+        source = None if isinstance(stmt, ast.While) else self._eval(stmt.iter)
+        left_from: list[Env] = []
+        for _ in range(rounds):
+            if source is None:
+                self._eval(stmt.test)
+            ends = [dict(self.env)]
+            if source is not None:
+                self._assign_item(stmt.target, stmt.iter, source)
+            self._loops.append(left_from)
+            if not self._body(stmt.body):
+                ends.append(self.env)
+            self._loops.pop()
+            self._merge(ends + left_from)
+        self._body(stmt.orelse)
+
+    def _try(self, stmt: ast.Try | ast.TryStar) -> bool:
+        start, ends = self.env, []
+        self.env = dict(start)
+        left = self._body(stmt.body)
+        stopped = [start, self.env]  # the body may have stopped anywhere
+        self.env = dict(self.env)
+        if not (self._body(stmt.orelse) or left):
+            ends.append(self.env)
+        for handler in stmt.handlers:
+            self._merge(stopped)
+            if handler.type is not None:
+                self._eval(handler.type)
+            if not self._body(handler.body):
+                ends.append(self.env)
+        self._merge(ends or stopped)
+        return self._body(stmt.finalbody) or not ends
+
+    def _match(self, stmt: ast.Match) -> bool:
+        subject = Value(self._eval(stmt.subject).mask & TAINT)
+        start, ends = self.env, []
+        complete = False
+        for case in stmt.cases:
+            self.env = dict(start)
+            for node in ast.walk(case.pattern):
+                if isinstance(node, ast.MatchMapping):
+                    name = node.rest
+                else:
+                    name = node.name if isinstance(node, (ast.MatchAs, ast.MatchStar)) else None
+                if name is not None:
+                    self.env[name] = subject
+            if case.guard is not None:
+                self._eval(case.guard)
+            elif isinstance(case.pattern, ast.MatchAs) and case.pattern.pattern is None:
+                complete = True  # ``case _:``
+            if not self._body(case.body):
+                ends.append(self.env)
+        if not complete:
+            ends.append(start)
+        self._merge(ends or [start])
+        return not ends
+
+    def _definition(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        """The body is analyzed on its own; decorators and defaults run here."""
+        for decorator in node.decorator_list:
+            self._eval(decorator)
+        index = self.program.index_of[id(node)]
+        for name, value in self._defaults(node.args):
+            self._feed(index, name, value)
+
+    def _defaults(self, args: ast.arguments) -> list[tuple[str, Value]]:
+        positional = [*args.posonlyargs, *args.args]
+        pairs = [
+            *zip(positional[len(positional) - len(args.defaults) :], args.defaults),
+            *zip(args.kwonlyargs, args.kw_defaults),
+        ]
+        return [(arg.arg, self._eval(default)) for arg, default in pairs if default is not None]
+
+    def _parts(self, node: ast.AST) -> Value:
+        """Visit every part of a node nothing special is known about."""
+        mask = 0
+        for child in ast.iter_child_nodes(node):
+            mask |= self._part(child).mask
+        return Value(mask & _CONTENT)
+
+    def _part(self, node: ast.AST) -> Value:
+        if isinstance(node, ast.expr):
+            return self._eval(node)
+        if isinstance(node, ast.stmt):
+            self._stmt(node)
+            return CLEAN
+        return self._parts(node)
+
+    # assignments -----------------------------------------------------------------
+
+    def _assign_all(self, targets: list[ast.expr], value: ast.expr) -> None:
+        first = targets[0]
+        if (
+            len(targets) == 1
+            and isinstance(first, ast.Tuple)
+            and isinstance(value, ast.Tuple)
+            and len(first.elts) == len(value.elts)
+            and not any(isinstance(elt, ast.Starred) for elt in (*first.elts, *value.elts))
+        ):  # a, b = x, "constant"
+            for target, each in zip(first.elts, [self._eval(elt) for elt in value.elts]):
+                self._assign(target, each)
+            return
+        result = self._eval(value)
+        for target in targets:
+            self._assign(target, result)
+
+    def _assign(self, target: ast.expr, value: Value) -> None:
+        if isinstance(target, ast.Name):
+            self.env[target.id] = value
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            for elt in target.elts:
+                self._assign(elt, Value(value.mask))
+        elif isinstance(target, ast.Starred):
+            self._assign(target.value, value)
+        elif isinstance(target, ast.Attribute):
+            self._eval(target.value)
+            if (key := _variable(target)) is not None:
+                self.env[key] = value
+        elif isinstance(target, ast.Subscript):
+            self._eval(target.slice)
+            self._eval(target.value)
+            self._add_to(target.value, value.mask, UNKNOWN)
+
+    def _assign_item(self, target: ast.expr, source: ast.expr, value: Value) -> None:
+        """Bind a loop variable to an element of ``source``."""
+        if (
+            isinstance(source, ast.Call)
+            and isinstance(source.func, ast.Name)
+            and source.func.id == "enumerate"
+            and isinstance(target, ast.Tuple)
+            and len(target.elts) == 2
+        ):
+            self._assign(target.elts[0], CLEAN)  # the index is a number
+            target = target.elts[1]
+        self._assign(target, Value(value.mask & ~TABLE))
+
+    def _augment(self, stmt: ast.AugAssign) -> None:
+        added = self._eval(stmt.value)
+        if isinstance(stmt.target, ast.Subscript):
+            self._assign(stmt.target, added)
+            return
+        old = self._eval(stmt.target)
+        argvs = None
+        if old.argvs is not None:
+            argvs = UNKNOWN
+            if isinstance(stmt.op, ast.Add):
+                argvs = concat([old.argvs, as_list(added)])
+        self._assign(stmt.target, Value(old.mask | added.mask & _CONTENT, argvs))
+
+    def _add_to(self, container: ast.expr, added: int, argvs: frozenset[Argv]) -> None:
+        """``container`` now also holds ``added``. ``argvs`` is its shape if it is a list."""
+        nested = isinstance(container, ast.Subscript)
+        while isinstance(container, ast.Subscript):  # d["a"]["b"] = x taints d
+            container = container.value
+        if (key := _variable(container)) is None:
+            return
+        old = self._stored(key) or CLEAN
+        if nested or argvs is UNKNOWN:
+            argvs = None if old.argvs is None else UNKNOWN
+        self.env[key] = Value(old.mask | added & _CONTENT, argvs)
+
+    # expressions ------------------------------------------------------------------
+
+    def _eval(self, node: ast.expr) -> Value:
+        match node:
+            case ast.Constant():
+                is_sql = isinstance(node.value, str) and reads_as_sql(node.value)
+                return Value(SQL_TEXT) if is_sql else CLEAN
+            case ast.Name():
+                if (value := self._stored(node.id)) is not None:
+                    return value
+                return Value(DATABASE) if self.names.is_database(node.id) else CLEAN
+            case ast.Attribute():
+                return self._attribute(node)
+            case ast.Call():
+                return self._call(node)
+            case ast.BinOp():
+                return self._binary(node)
+            case ast.List() | ast.Tuple():
+                values = [self._eval(elt) for elt in node.elts]
+                return Value(_union(values) & _CONTENT, _argv_of(node.elts, values))
+            case ast.Dict():
+                return Value(self._parts(node).mask | TABLE)
+            case ast.Subscript():
+                self._eval(node.slice)
+                return Value(self._eval(node.value).mask)
+            case ast.BoolOp():
+                result = self._eval(node.values[0])
+                for value in node.values[1:]:
+                    result = join(result, self._eval(value))
+                return result
+            case ast.IfExp():
+                self._eval(node.test)
+                return join(self._eval(node.body), self._eval(node.orelse))
+            case ast.NamedExpr():
+                value = self._eval(node.value)
+                self._assign(node.target, value)
+                return value
+            case ast.Compare() | ast.UnaryOp(op=ast.Not()):
+                self._parts(node)
+                return CLEAN  # a boolean holds no text
+            case ast.Await() | ast.Starred():
+                return self._eval(node.value)
+            case ast.Yield() | ast.YieldFrom():
+                if node.value is not None:
+                    self.returns = join(self.returns, self._eval(node.value))
+                return CLEAN
+            case ast.ListComp() | ast.SetComp() | ast.GeneratorExp() | ast.DictComp():
+                return self._comprehension(node)
+            case ast.Lambda():
+                return self._lambda(node)
+            case _:
+                return self._parts(node)
+
+    def _attribute(self, node: ast.Attribute) -> Value:
+        value = self._eval(node.value)
+        if node.attr == "params":
+            return SOURCE  # request.params
+        if (key := _variable(node)) is not None and (stored := self._stored(key)) is not None:
+            return stored
+        return Value(value.mask & ~TABLE)
+
+    def _binary(self, node: ast.BinOp) -> Value:
+        rights = []
+        left: ast.expr = node
+        while isinstance(left, ast.BinOp):  # long concatenations lean to the left
+            rights.append((left.op, left.right))
+            left = left.left
+        result = self._eval(left)
+        for op, right in reversed(rights):
+            other = self._eval(right)
+            argvs = None
+            if result.argvs is not None or other.argvs is not None:
+                argvs = UNKNOWN
+                if isinstance(op, ast.Add):
+                    argvs = concat([as_list(result), as_list(other)])
+            result = Value((result.mask | other.mask) & _CONTENT, argvs)
+        return result
+
+    def _comprehension(
+        self, node: ast.ListComp | ast.SetComp | ast.GeneratorExp | ast.DictComp
+    ) -> Value:
+        targets = {
+            name.id
+            for generator in node.generators
+            for name in ast.walk(generator.target)
+            if isinstance(name, ast.Name)
+        }
+        hidden = {name: self.env.get(name) for name in targets}
+        for generator in node.generators:
+            self._assign_item(generator.target, generator.iter, self._eval(generator.iter))
+            for test in generator.ifs:
+                self._eval(test)
+        if isinstance(node, ast.DictComp):
+            mask = (self._eval(node.key).mask | self._eval(node.value).mask) & _CONTENT | TABLE
+        else:
+            mask = self._eval(node.elt).mask & _CONTENT
+        self._restore(hidden)
+        return Value(mask)
+
+    def _lambda(self, node: ast.Lambda) -> Value:
+        args = node.args
+        every = (*args.posonlyargs, *args.args, args.vararg, *args.kwonlyargs, args.kwarg)
+        given = {arg.arg: CLEAN for arg in every if arg is not None}
+        given.update(self._defaults(args))
+        hidden = {name: self.env.get(name) for name in given}
+        self.env.update(given)
+        value = self._eval(node.body)
+        self._restore(hidden)
+        return Value(value.mask & _CONTENT)
+
+    def _restore(self, hidden: dict[str, Value | None]) -> None:
+        for name, value in hidden.items():
+            if value is None:
+                self.env.pop(name, None)
+            else:
+                self.env[name] = value
+
+    # calls --------------------------------------------------------------------------
+
+    def _call(self, node: ast.Call) -> Value:
+        if (inner := self.module.callback(node)) is not None:
+            # to_thread(f, x) is read as f(x), once what is not part of it is visited.
+            self._eval(node.func)
+            for arg in node.args:
+                if arg is inner.func:
+                    break
+                self._eval(arg)
+            return self._call(inner)
+
+        func = node.func
+        receiver = self._eval(func.value) if isinstance(func, ast.Attribute) else CLEAN
+        callee = self._eval(func)
+        args = [self._eval(arg) for arg in node.args]
+        keywords = [(keyword.arg, self._eval(keyword.value)) for keyword in node.keywords]
+        given = _union([*args, *(value for _, value in keywords)]) & _CONTENT
+
+        returned = CLEAN
+        targets = self.module.callees(node, self.function.index)
+        for target in targets:
+            self._pass_arguments(target, node, args, keywords)
+            state = self.program.states[target.index]
+            state.callers.add(self.function.index)
+            returned = join(returned, state.returns)
+        # What the function makes of its parameters is judged here, by ``given``.
+        own = returned.mask & ~FROM_PARAM
+
+        dotted = dotted_name(func)
+        if dotted is None:
+            return Value(callee.mask | given)
+        if targets and not self.names.is_imported(dotted.partition(".")[0]):
+            return Value(callee.mask & TAINT | given | own, returned.argvs)
+
+        if isinstance(func, ast.Attribute):
+            self._mutate(func, node, args, given)
+        self._check_shell(node, dotted, args, keywords)
+        self._check_code(node, dotted, args, keywords)
+        query = self._check_sql(node, dotted, receiver, args, keywords)
+        if query is not None:
+            return query
+
+        mask = callee.mask & ~TABLE | given | own
+        argvs = None
+        if isinstance(func, ast.Attribute) and func.attr == "get" and receiver.mask & TABLE:
+            default = args[1].mask if len(args) > 1 else 0
+            mask = receiver.mask & ~TABLE | default  # the key is not returned
+        elif isinstance(func, ast.Attribute) and func.attr == "copy":
+            argvs = receiver.argvs
+        elif dotted in ("list", "tuple") and len(args) == 1:
+            argvs = args[0].argvs
+        return Value(without(mask, self.names.protection(dotted)), argvs)
+
+    def _pass_arguments(
+        self, target: Callee, node: ast.Call, args: list[Value], keywords: Keywords
+    ) -> None:
+        """Tell a function of the file what its parameters may hold."""
+        signature = self.module.functions[target.index].node.args
+        names = [arg.arg for arg in (*signature.posonlyargs, *signature.args)][target.skip :]
+        spread = 0  # what may land on any parameter: f(*x), f(**x)
+        fixed = 0  # arguments whose parameter is known by position
+        while fixed < min(len(args), len(names)) and not isinstance(node.args[fixed], ast.Starred):
+            self._feed(target.index, names[fixed], args[fixed])
+            fixed += 1
+        if fixed < len(args):
+            rest = args[fixed:]
+            if fixed < len(names):  # stopped by f(*x)
+                spread |= _union(rest)
+            if signature.vararg is not None:
+                shape = _argv_of(node.args[fixed:], rest)
+                self._feed(target.index, signature.vararg.arg, Value(_union(rest), shape))
+        known = {*names, *(arg.arg for arg in signature.kwonlyargs)}
+        other = 0
+        for name, value in keywords:
+            if name is None:
+                spread |= value.mask
+            elif name in known:
+                self._feed(target.index, name, value)
+            else:
+                other |= value.mask
+        if spread & TAINT:
+            for name in sorted(known - {*names[:fixed], *(name for name, _ in keywords)}):
+                self._feed(target.index, name, Value(spread & _CONTENT))
+        if signature.kwarg is not None:
+            self._feed(target.index, signature.kwarg.arg, Value((spread | other) & _CONTENT))
+
+    def _feed(self, index: int, param: str, value: Value) -> None:
+        if value.mask & TAINT:
+            self.program.states[self.function.index].feeds.add(index)
+        if value != CLEAN:
+            self.program.feed(index, param, as_param(value))
+
+    def _mutate(self, func: ast.Attribute, node: ast.Call, args: list[Value], given: int) -> None:
+        """``cmd.append(x)`` extends the known list; other methods make it unknown."""
+        key = _variable(func.value)
+        old = (self._stored(key) if key is not None else None) or CLEAN
+        if func.attr not in _ADDERS:
+            if old.argvs is not None and func.attr not in _READERS:
+                self.env[key] = Value(old.mask, UNKNOWN)
+            return
+        if old.argvs is None and not given:
+            return
+        argvs = UNKNOWN
+        if func.attr == "append" and len(args) == 1:
+            argvs = concat([as_list(old), _argv_of(node.args, args)])
+        elif func.attr == "extend" and len(args) == 1:
+            argvs = concat([as_list(old), as_list(args[0])])
+        elif func.attr == "insert" and len(args) == 2 and _is_zero(node.args[0]):
+            argvs = concat([_argv_of(node.args[1:], args[1:]), as_list(old)])
+        self._add_to(func.value, given, argvs)
+
+    # sinks ----------------------------------------------------------------------------
+
+    def _check_shell(
+        self, node: ast.Call, dotted: str, args: list[Value], keywords: Keywords
+    ) -> None:
+        sink = self.names.shell_sink(dotted)
+        if sink is None:
+            return
+        command = _argument(args, keywords, (SHELL_SINKS[sink],))
+        if sink in EXEC_SINKS and args:
+            command = Value(_union(args), _argv_of(node.args, args))
+        if not carries(command.mask, SHELL):
+            return
+        if sink not in EXEC_SINKS and (sink not in ARGV_SINKS or _may_use_shell(node)):
+            self._record(node, "FLOW-shell-injection", sink)
+        elif any(runs_tainted_code(argv) for argv in command.argvs or UNKNOWN):
+            self._record(node, "FLOW-shell-injection", sink, _PROGRAM_MESSAGE)
+        else:
+            self._record(node, "FLOW-argument-injection", sink)
+
+    def _check_code(
+        self, node: ast.Call, dotted: str, args: list[Value], keywords: Keywords
+    ) -> None:
+        sink = self.names.code_sink(dotted)
+        if sink is not None and carries(_argument(args, keywords, ("source",)).mask, CODE):
+            self._record(node, "FLOW-code-eval", sink)
+
+    def _check_sql(
+        self, node: ast.Call, dotted: str, receiver: Value, args: list[Value], keywords: Keywords
+    ) -> Value | None:
+        """Report a tainted query. Returns the value of the call when it is a query."""
+        method = isinstance(node.func, ast.Attribute)
+        name = self.names.last_part(dotted)
+        given = _union([*args, *(value for _, value in keywords)]) & TAINT
+        if self.names.is_raw_text(dotted):
+            if carries(_argument(args, keywords, ("text",)).mask, SQL):
+                self._record(node, "FLOW-sql-injection", name)
+            return Value(without(given, SQL) | BUILT)
+        if self.names.is_query_builder(dotted):
+            return Value(without(given, SQL) | BUILT)
+        if receiver.mask & BUILT:
+            return Value(receiver.mask | (given if name in RAW_METHODS else without(given, SQL)))
+        if method and name in BUILDER_METHODS and not carries(receiver.mask | given, SQL):
+            return Value(receiver.mask & ~TABLE | given | BUILT)
+
+        only_databases = SQL_SINKS.get(name)
+        if only_databases is None or not (method or only_databases):
+            return None
+        named = [(key, value) for key, value in keywords if key is not None or only_databases]
+        query = _argument(args, named, SQL_KEYWORDS)
+        if carries(query.mask, SQL):
+            sure = (
+                only_databases
+                or receiver.mask & DATABASE
+                or query.mask & SQL_TEXT
+                or names_a_database(node.func.value)
+            )
+            if sure:
+                self._record(node, "FLOW-sql-injection", name)
+            else:
+                self._record(node, "FLOW-sql-injection", name, _UNSURE_MESSAGE, unsure=True)
+        return None
+
+    def _record(
+        self,
+        node: ast.Call,
+        rule_id: str,
+        sink: str,
+        message: str | None = None,
+        *,
+        unsure: bool = False,
+    ) -> None:
+        # A loop is read twice, and its first turn may know less: keep the worst verdict.
+        family = rule_id.replace("FLOW-argument-injection", "FLOW-shell-injection")
+        key = (node.lineno, node.col_offset, family)
+        if key in self.hits and (unsure or rule_id == "FLOW-argument-injection"):
+            return
+        text = (message or _MESSAGES[rule_id]).format(sink=sink)
+        self.hits[key] = Hit(node, rule_id, text, unsure)
+
+
+def _union(values: list[Value]) -> int:
+    mask = 0
+    for value in values:
+        mask |= value.mask
+    return mask
+
+
+def _argv_of(nodes: list[ast.expr], values: list[Value]) -> frozenset[Argv]:
+    """The argument list written as ``nodes``. Literals keep their text."""
+    parts = []
+    for node, value in zip(nodes, values):
+        if isinstance(node, ast.Starred):
+            parts.append(as_list(value))
+            continue
+        is_text = isinstance(node, ast.Constant) and isinstance(node.value, str)
+        arg = Arg(node.value if is_text else None, carries(value.mask, SHELL))
+        parts.append(frozenset({(arg,)}))
+    return concat(parts)
+
+
+def _variable(node: ast.expr) -> str | None:
+    """The key a value is stored under: ``cmd``, ``self.cmd``."""
+    dotted = dotted_name(node)
+    return None if dotted is None or dotted.startswith("?") else dotted
+
+
+def _argument(args: list[Value], keywords: Keywords, names: tuple[str, ...]) -> Value:
+    """The first positional argument, or the one passed by name, or ``**options``."""
+    if args:
+        return args[0]
+    by_name = [value for name, value in keywords if name in names]
+    hidden = [value for name, value in keywords if name is None]
+    return next(iter(by_name + hidden), CLEAN)
+
+
+def _is_zero(node: ast.expr) -> bool:
+    return isinstance(node, ast.Constant) and node.value == 0
+
+
+def _may_use_shell(call: ast.Call) -> bool:
+    """False only when it is certain that no shell starts."""
+    if len(call.args) > _SHELL_POSITION or any(isinstance(a, ast.Starred) for a in call.args):
+        return True
+    for keyword in call.keywords:
+        if keyword.arg is None or keyword.arg == "executable":
+            return True  # **options may hide shell=True; executable replaces argv[0]
+        if keyword.arg == "shell" and not (
+            isinstance(keyword.value, ast.Constant) and not keyword.value.value
+        ):
+            return True
+    return False
