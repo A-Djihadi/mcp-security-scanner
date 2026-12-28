@@ -17,6 +17,8 @@ never a false verdict.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from ..model import Finding, Target, TargetKind
 from ..sources import DataUnavailable
 
@@ -34,9 +36,11 @@ def _is_pinned(target: Target) -> bool:
     return target.payload.get("pinned") is True
 
 
-def _ecosystem(manifest: str | None) -> str:
-    """Map a manifest filename to an OSV/npm ecosystem label."""
-    base = (manifest or "").replace("\\", "/").rsplit("/", 1)[-1].lower()
+def _ecosystem(target: Target) -> str:
+    """OSV ecosystem label: declared by the parser, else from the manifest name."""
+    if declared := target.payload.get("ecosystem"):
+        return declared
+    base = (target.payload.get("manifest") or "").replace("\\", "/").rsplit("/", 1)[-1].lower()
     return "npm" if base == "package.json" else "PyPI"
 
 
@@ -49,10 +53,14 @@ def _declared_version(version_spec: str | None) -> str | None:
         spec = spec[3:].strip()
     elif spec.startswith("=="):
         spec = spec[2:].strip()
+    if "/" in spec:
+        return None  # taken from an address (``pkg @ https://...``), not a version
     return spec or None
 
 
-def _data_unavailable_finding(rule_id: str, target: Target, what: str) -> Finding:
+def _data_unavailable_finding(
+    rule_id: str, target: Target, what: str, cause: DataUnavailable
+) -> Finding:
     """A note-level diagnostic for a provider failure (never an error verdict)."""
     return Finding(
         rule_id=rule_id,
@@ -62,8 +70,47 @@ def _data_unavailable_finding(rule_id: str, target: Target, what: str) -> Findin
             "(data unavailable)"
         ),
         location=target.location,
-        properties={"data_unavailable": True},
+        properties={
+            "data_unavailable": True,
+            **({"registry": cause.host, "dependencies": [target.name]} if cause.host else {}),
+        },
     )
+
+
+def merge_unavailable(findings: list[Finding]) -> list[Finding]:
+    """One note per registry that gave no usable answer, not one per dependency.
+
+    A dependency whose own name or record is unusable keeps its own note.
+    """
+    result: list[Finding] = []
+    groups: dict[tuple[str, str], list[Finding]] = {}
+    for finding in findings:
+        registry = finding.properties.get("registry")
+        if not registry:
+            result.append(finding)
+            continue
+        group = groups.setdefault((finding.rule_id, registry), [])
+        if not group:
+            result.append(finding)  # holds the place of the group
+        group.append(finding)
+
+    for (rule_id, registry), group in groups.items():
+        declared = {(f.location, *f.properties["dependencies"]) for f in group}
+        count = f"{len(declared)} {'dependency' if len(declared) == 1 else 'dependencies'}"
+        what = "newer versions" if rule_id == DEPOutdated.id else "known vulnerabilities"
+        first = group[0]
+        result[result.index(first)] = replace(
+            first,
+            message=(
+                f"{registry} gave no usable answer for {count}, "
+                f"not fully checked for {what} (data unavailable)"
+            ),
+            properties={
+                **first.properties,
+                "dependencies": sorted({name for f in group for name in f.properties["dependencies"]}),
+            },
+        )
+    return result
 
 
 class DEPOutdated:
@@ -85,12 +132,12 @@ class DEPOutdated:
         if declared is None:
             return []
 
-        ecosystem = _ecosystem(target.payload.get("manifest"))
+        ecosystem = _ecosystem(target)
         provider = self._npm if ecosystem == "npm" else self._pypi
         try:
             latest = provider.latest_version(target.name)
-        except DataUnavailable:
-            return [_data_unavailable_finding(self.id, target, "an outdated version")]
+        except DataUnavailable as exc:
+            return [_data_unavailable_finding(self.id, target, "an outdated version", exc)]
 
         if latest is None:
             return []  # 404: unknown package is "no data", not "outdated"
@@ -116,25 +163,29 @@ class DEPOutdated:
 
 
 def _severity(record: dict) -> str | None:
-    """Extract a severity string from an OSV vulnerability record.
+    """The severity of an OSV record in words (``HIGH``), as its database rates it.
 
-    Prefers the ecosystem-specific severity (e.g. GHSA ``HIGH``); falls back to
-    the top-level CVSS score. Exact field names are "to verify" and pinned by the
-    test fixtures.
+    GHSA records give it in ``database_specific``, others may in ``ecosystem_specific``.
+    PYSEC records have none, at best a CVSS vector.
     """
     affected = record.get("affected")
-    if isinstance(affected, list):
-        for entry in affected:
-            if not isinstance(entry, dict):
-                continue
-            eco = entry.get("ecosystem_specific")
-            if isinstance(eco, dict) and eco.get("severity"):
-                return eco["severity"]
-    sev = record.get("severity")
-    if isinstance(sev, list) and sev:
-        first = sev[0]
-        if isinstance(first, dict) and first.get("score"):
-            return first["score"]
+    entries = affected if isinstance(affected, list) else []
+    places = [record.get("database_specific")]
+    places += [entry.get("ecosystem_specific") for entry in entries if isinstance(entry, dict)]
+    for place in places:
+        word = place.get("severity") if isinstance(place, dict) else None
+        if isinstance(word, str) and word.isalpha():
+            return word.upper()
+    return None
+
+
+def _cvss(record: dict) -> str | None:
+    """The first CVSS vector of an OSV record."""
+    ratings = record.get("severity")
+    for rating in ratings if isinstance(ratings, list) else []:
+        score = rating.get("score") if isinstance(rating, dict) else None
+        if isinstance(score, str) and score:
+            return score
     return None
 
 
@@ -156,50 +207,81 @@ class DEPKnownVulnerability:
         if version is None:
             return []
 
-        ecosystem = _ecosystem(target.payload.get("manifest"))
+        ecosystem = _ecosystem(target)
         query = {
             "package": {"name": target.name, "ecosystem": ecosystem},
             "version": version,
         }
         try:
             vulns = self._provider.query_vulns([query])
-        except DataUnavailable:
-            return [_data_unavailable_finding(self.id, target, "known vulnerabilities")]
+        except DataUnavailable as exc:
+            return [_data_unavailable_finding(self.id, target, "known vulnerabilities", exc)]
 
-        findings: list[Finding] = []
+        records: dict[str, dict] = {}
+        notes: dict[str, Finding] = {}
         for summary in vulns:
             vuln_id = summary.get("id") if isinstance(summary, dict) else None
             if not vuln_id:
                 continue
             try:
                 record = self._provider.get_vuln(vuln_id)
-            except DataUnavailable:
-                findings.append(
-                    _data_unavailable_finding(self.id, target, f"vulnerability {vuln_id}")
+            except DataUnavailable as exc:
+                notes[str(vuln_id)] = _data_unavailable_finding(
+                    self.id, target, f"vulnerability {vuln_id}", exc
                 )
                 continue
-            if not isinstance(record, dict):
-                continue  # 404 on the record is "no data"
-            severity = _severity(record)
-            severity_text = severity if severity else "severity unavailable"
+            if isinstance(record, dict):  # 404 on the record is "no data"
+                records[vuln_id] = record
+
+        findings: list[Finding] = []
+        for numbers in _same_flaw(records):
+            known = [number for number in numbers if number in records]
+            vuln_id = numbers[0] if numbers[0].startswith("GHSA-") else known[0]
+            aliases = sorted(set(numbers) - {vuln_id})
+            severity = next(filter(None, (_severity(records[n]) for n in known)), None)
+            cvss = next(filter(None, (_cvss(records[n]) for n in known)), None)
+            also = f", also known as {', '.join(aliases)}" if aliases else ""
             findings.append(
                 Finding(
                     rule_id=self.id,
                     level=self.level,
                     message=(
                         f'dependency "{target.name}" version "{version}" has known '
-                        f'vulnerability "{vuln_id}" ({severity_text})'
+                        f'vulnerability "{vuln_id}" ({severity or "severity unavailable"}){also}'
                     ),
                     location=target.location,
                     properties={
                         "ecosystem": ecosystem,
                         "version": version,
                         "vuln_id": vuln_id,
+                        "aliases": aliases,
                         "severity": severity,
+                        "cvss": cvss,
                     },
+                    identity=f"{ecosystem}/{target.name.lower()}/{vuln_id}",
                 )
             )
-        return findings
+            for number in numbers:
+                notes.pop(number, None)  # already reported from another record
+        return findings + list(notes.values())
+
+
+def _same_flaw(records: dict[str, dict]) -> list[list[str]]:
+    """Group the numbers linked by ``aliases``, directly or through another record.
+
+    OSV.dev returns one record per database (GHSA, PYSEC) for the same flaw. Each
+    group is sorted, GHSA numbers first.
+    """
+    groups: list[set[str]] = []
+    for vuln_id, record in records.items():
+        aliases = record.get("aliases")
+        numbers = {vuln_id}
+        if isinstance(aliases, list):
+            numbers.update(a for a in aliases if isinstance(a, str) and a)
+        linked = [group for group in groups if group & numbers]
+        groups = [group for group in groups if not group & numbers]
+        groups.append(numbers.union(*linked))
+    return [sorted(g, key=lambda n: (not n.startswith("GHSA-"), n)) for g in groups]
 
 
 def damerau_levenshtein(a: str, b: str) -> int:
@@ -263,8 +345,8 @@ class DEPUnknown:
 
         try:
             popular = self._provider.popular_packages()
-        except DataUnavailable:
-            return [_data_unavailable_finding(self.id, target, "a typosquat check")]
+        except DataUnavailable as exc:
+            return [_data_unavailable_finding(self.id, target, "a typosquat check", exc)]
 
         candidates = [p for p in popular if isinstance(p, str) and p != name]
         best: str | None = None

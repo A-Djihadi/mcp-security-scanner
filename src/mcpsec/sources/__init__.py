@@ -7,7 +7,7 @@ remains PyYAML-only.
 
 from __future__ import annotations
 
-from ._http import DEFAULT_ATTEMPTS, DEFAULT_TIMEOUT, DataUnavailable
+from ._http import DEFAULT_ATTEMPTS, DEFAULT_TIMEOUT, DataUnavailable, NetworkBudget
 from .providers import (
     NpmProvider,
     OSVProvider,
@@ -20,6 +20,7 @@ __all__ = [
     "DEFAULT_ATTEMPTS",
     "DEFAULT_TIMEOUT",
     "DataUnavailable",
+    "NetworkBudget",
     "NpmProvider",
     "OSVProvider",
     "PopularPackagesProvider",

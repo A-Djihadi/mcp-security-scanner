@@ -7,6 +7,7 @@ from .package_json import PackageJsonParser
 from .pyproject import PyprojectParser
 from .python_source import PythonSourceParser
 from .requirements import RequirementsParser
+from .server_json import ServerJsonParser
 from .skill_markdown import SkillMarkdownParser
 from .smithery_yaml import SmitheryYamlParser
 
@@ -17,6 +18,7 @@ __all__ = [
     "PyprojectParser",
     "PythonSourceParser",
     "RequirementsParser",
+    "ServerJsonParser",
     "SkillMarkdownParser",
     "SmitheryYamlParser",
 ]

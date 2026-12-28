@@ -46,6 +46,12 @@ dependency-specific data-source decision is refined below.
   findings never contribute to the exit code — only deterministic findings
   drive the `--fail-on` gate.
 
+- Added in 0.3.0: the providers of one scan share a `NetworkBudget`. A host that fails twice in a
+  row is not contacted again. Failed requests may take 5 minutes in all: 210 s shared by every
+  host, then one last failure of 30 s for each of the three registries, so that silent MCP
+  servers never prevent a registry that answers from being read. HTTP errors are answers. The
+  notes about one registry are merged into one, which counts the dependencies.
+
 ### SARIF marking
 
 - Every finding from an online rule carries `results[].properties.mode = "online"`.

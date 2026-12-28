@@ -71,18 +71,31 @@ class Finding:
     message: str
     location: SourceLocation
     properties: dict[str, Any] = field(default_factory=dict)
+    #: What the finding is about, when one place may hold several of the same rule.
+    identity: str | None = None
 
     @property
     def fingerprint(self) -> str:
-        """Deterministic hash of (rule_id, path, start_line, snippet)."""
+        """Deterministic hash of (rule_id, path, start_line, snippet).
+
+        With an ``identity``, of (rule_id, path, identity): it follows the finding
+        when its line moves.
+        """
+        if self.identity is not None:
+            return _hash(self.rule_id, self.location.path, self.identity)
         return compute_fingerprint(self.rule_id, self.location)
 
 
 def compute_fingerprint(rule_id: str, location: SourceLocation) -> str:
     """Stable primary fingerprint for CI baselines (see docs/domain-model.md)."""
+    return _hash(rule_id, location.path, location.start_line, location.snippet)
+
+
+def _hash(*parts: object) -> str:
     digest = hashlib.sha256()
-    for part in (rule_id, location.path, location.start_line, location.snippet):
-        digest.update(str(part).encode("utf-8"))
+    for part in parts:
+        # Undecodable bytes in a file name reach us as surrogates.
+        digest.update(str(part).encode("utf-8", "surrogatepass"))
         digest.update(b"\x00")
     return digest.hexdigest()
 

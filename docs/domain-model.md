@@ -25,7 +25,8 @@ The unit every parser produces and every rule consumes. Discriminated by `kind`.
 
 **`McpServer` (kind=mcp_server)** — `payload`: `command` (str|null), `args`
 (list[str]), `env` (dict), `cwd` (str|null), `transport` (`stdio`|`remote`),
-`url` (str|null), `type` (str|null, raw transport type), `headers` (dict). Every
+`url` (str|null), `type` (str|null, raw transport type), `headers` (dict), `secret_headers` (list[str], headers a
+`server.json` declares as secret). Every
 field carries its own `SourceLocation` so a rule can point at exactly the
 offending `args` element, `command` value, or header value.
 
@@ -34,12 +35,14 @@ markdown, line-indexed), `body_lines` (list[str] for line-accurate matches).
 
 **`Dependency` (kind=dependency)** — `payload`: `version_spec` (str), `manifest`
 (str path), `pinned` (bool, computed by the parser), `source` (str: the exact
-declaration line).
+declaration line), `local` (bool, npm: another package of the repository), `launcher`
+(`npx`|`uvx`|null: users start the published package with it), `lock_file` (str|null,
+set by `RepoContext`, ADR-0012).
 
 **`PythonSource` (kind=python_source)** — `payload`: `source` (str, the raw file
-text). Produced by `PythonSourceParser` for each `*.py` file; consumed by the
+text), `tools` (int, MCP tool handlers recognized). Produced by `PythonSourceParser` for each `*.py` file; consumed by the
 `FLOW-*` taint rules (T22, ADR-0009), which run a stdlib-`ast` taint analysis
-over the source. `name` is the normalized file path; `location` is the file
+over the source. `is_test` (bool) is set by `RepoContext` (ADR-0012). `name` is the normalized file path; `location` is the file
 itself (line 1).
 
 ### SourceLocation
@@ -67,7 +70,8 @@ The canonical result object (independent of SARIF).
 | `level` | str | `error` \| `warning` \| `note`. |
 | `message` | str | human-readable, no formatting assumptions. |
 | `location` | `SourceLocation` | primary location. |
-| `fingerprint` | str | deterministic hash of `(rule_id, path, start_line, snippet)` — for CI baselines. |
+| `identity` | str\|null | what the finding is about, when one line may hold several of the same rule (known vulnerabilities). |
+| `fingerprint` | str | deterministic hash of `(rule_id, path, start_line, snippet)`, or `(rule_id, path, identity)` — for CI baselines. |
 
 ### RuleEngine
 
@@ -89,6 +93,12 @@ spec — Position tracking).
 Interface: `write(findings: list[Finding], rules: RuleRegistry, out: Path) -> None`.
 Maps `Finding` + rule metadata to a single-run SARIF 2.1.0 document. Purely a
 projection; holds no domain logic.
+
+### Coverage
+
+What a scan read and did not read: `read` and `not_analyzed` (paths by language or file
+name), `unreadable` (path and reason), `mcp_tools`. Built by the CLI, projected by both
+writers. An unreadable file forces exit code 2.
 
 ### CLI / Scanner
 
@@ -121,7 +131,7 @@ flowchart LR
 
 1. **Discovery** walks the target path, matching known filenames
    (`mcp.json`, `.mcp.json`, `claude_desktop_config.json`, `package.json`,
-   `requirements.txt`, `pyproject.toml`, `SKILL.md`, Hermes `profiles/*/skills/*/SKILL.md`).
+   `requirements.txt`, `pyproject.toml`, `server.json`, `SKILL.md`, Hermes `profiles/*/skills/*/SKILL.md`).
 2. **Parsers** each emit `Target[]` (empty list = "not for me").
 3. **RuleEngine** applies enabled rules, dedups, sorts deterministically.
 4. **SARIFWriter** / **TextFormatter** project findings to output.

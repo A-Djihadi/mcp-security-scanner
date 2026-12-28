@@ -1,6 +1,6 @@
 """Python taint/flow rules (T22, ADR-0009).
 
-Three pure rules sharing one stdlib-``ast`` analyzer: each ``check`` runs the
+Pure rules sharing one stdlib-``ast`` analyzer: each ``check`` runs the
 analysis on a ``python_source`` target and keeps only its own sink category.
 The shared analyzer makes the taxonomy (sources, propagators, sinks,
 sanitizers) live in one place — see ``mcpsec/taint/analyzer.py``.
@@ -9,7 +9,7 @@ sanitizers) live in one place — see ``mcpsec/taint/analyzer.py``.
 from __future__ import annotations
 
 from ..model import Finding, SourceLocation, Target, TargetKind
-from ..taint import analyze_python
+from ..taint import TaintFinding, analyze_python
 
 
 class _FlowRule:
@@ -21,11 +21,12 @@ class _FlowRule:
         if target.kind is not TargetKind.PYTHON_SOURCE:
             return []
         source = target.payload.get("source", "")
+        is_test = target.payload.get("is_test", False)
         return [
             Finding(
                 rule_id=tf.rule_id,
-                level=self.level,
-                message=tf.message,
+                level=self._level(tf, is_test),
+                message=f"{tf.message} (test code)" if is_test else tf.message,
                 location=SourceLocation(
                     path=target.location.path,
                     start_line=tf.line,
@@ -39,11 +40,24 @@ class _FlowRule:
             if tf.rule_id == self.id
         ]
 
+    def _level(self, finding: TaintFinding, is_test: bool) -> str:
+        if is_test and not finding.in_tool:
+            return "note"
+        return "warning" if finding.unsure else self.level
+
 
 class FLOWShellInjection(_FlowRule):
     id = "FLOW-shell-injection"
     level = "error"
     short_description = "Tainted input reaches a shell execution sink."
+
+
+class FLOWArgumentInjection(_FlowRule):
+    id = "FLOW-argument-injection"
+    level = "warning"
+    short_description = (
+        "Tainted input is an argument of a fixed program started without a shell."
+    )
 
 
 class FLOWSqlInjection(_FlowRule):

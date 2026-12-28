@@ -12,7 +12,7 @@ from pathlib import Path
 
 from ..model import Target, TargetKind
 from . import _json_pos
-from ._common import location
+from ._common import location, read_text
 
 _REMOTE_TYPES = {
     "http",
@@ -28,7 +28,7 @@ class McpConfigParser:
     """Parse stdio/remote MCP config JSON into ``McpServer`` targets."""
 
     def parse(self, path: Path) -> list[Target]:
-        text = path.read_text(encoding="utf-8")
+        text = read_text(path)
         root = _json_pos.parse(text)  # raises ParseError on malformed JSON
         index = _json_pos.LineIndex(text)
 

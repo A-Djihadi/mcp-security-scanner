@@ -6,8 +6,12 @@ from pathlib import Path
 
 from ..model import Target, TargetKind
 from . import _json_pos
-from ._common import is_pinned_npm, location, normalize_path, raw_line
+from ._common import is_pinned_npm, location, normalize_path, raw_line, read_text
 from .mcp_config import build_server_target
+
+# Another package of the same repository, or (``catalog:``) a version declared in
+# the workspace file: nothing is resolved from this manifest's spec.
+_LOCAL_SPECS = ("workspace:", "file:", "link:", "portal:", "catalog:")
 
 
 class PackageJsonParser:
@@ -18,7 +22,7 @@ class PackageJsonParser:
     """
 
     def parse(self, path: Path) -> list[Target]:
-        text = path.read_text(encoding="utf-8")
+        text = read_text(path)
         root = _json_pos.parse(text)
         index = _json_pos.LineIndex(text)
         targets: list[Target] = []
@@ -28,13 +32,17 @@ class PackageJsonParser:
             for name, node in mcp_node.members:
                 targets.append(build_server_target(path, index, name, node))
 
+        manifest = root.value if isinstance(root.value, dict) else {}
+        launcher = "npx" if manifest.get("bin") and manifest.get("private") is not True else None
+
         for section in ("dependencies", "devDependencies"):
             deps_node = _find_member(root, section)
             if deps_node is not None and isinstance(deps_node.value, dict):
                 for name, node in deps_node.members:
-                    targets.append(
-                        _dependency_target(path, text, index, section, name, node)
-                    )
+                    target = _dependency_target(path, text, index, name, node)
+                    if section == "dependencies":  # npx never installs devDependencies
+                        target.payload["launcher"] = launcher
+                    targets.append(target)
 
         return targets
 
@@ -43,7 +51,6 @@ def _dependency_target(
     path: Path,
     text: str,
     index: _json_pos.LineIndex,
-    section: str,
     name: str,
     node: _json_pos.Node,
 ) -> Target:
@@ -52,6 +59,7 @@ def _dependency_target(
         "version_spec": spec,
         "manifest": normalize_path(path),
         "pinned": is_pinned_npm(spec),
+        "local": spec.startswith(_LOCAL_SPECS),
         "source": raw_line(text, node.key_offset if node.key_offset is not None else 0),
     }
     return Target(

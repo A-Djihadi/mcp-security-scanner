@@ -7,9 +7,11 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
-from .discovery import discover_files
+from .context import RepoContext
+from .coverage import Coverage
+from .discovery import discover
 from .engine import RuleEngine
-from .errors import McpsecError
+from .errors import McpsecError, ParseError
 from .model import Finding
 from .parsers import (
     ClaudeDesktopConfigParser,
@@ -18,12 +20,15 @@ from .parsers import (
     PyprojectParser,
     PythonSourceParser,
     RequirementsParser,
+    ServerJsonParser,
     SkillMarkdownParser,
     SmitheryYamlParser,
 )
 from .rules import build_default_registry
+from .rules.dependency_registry import merge_unavailable
 from .sarif import SARIFWriter
-from .text import format_findings
+from .text import format_report
+from .urls import redact_urls
 
 _RANK = {"note": 0, "warning": 1, "error": 2}
 
@@ -36,6 +41,7 @@ _PARSERS = {
     "pyproject.toml": PyprojectParser,
     "SKILL.md": SkillMarkdownParser,
     "smithery.yaml": SmitheryYamlParser,
+    "server.json": ServerJsonParser,
 }
 
 
@@ -51,7 +57,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return _run_scan(args) if args.command == "scan" else _run_triage(args)
     except (McpsecError, OSError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        print(redact_urls(f"error: {exc}"), file=sys.stderr)
+        return 2
+    except Exception as exc:  # noqa: BLE001 - an uncaught exception would exit 1, "findings present"
+        reason = redact_urls(f"{type(exc).__name__}: {exc}")
+        print(f"error: internal error: {reason}", file=sys.stderr)
         return 2
 
 
@@ -69,8 +79,7 @@ def _build_parser() -> argparse.ArgumentParser:
     scan.add_argument(
         "--format",
         choices=("sarif", "text"),
-        default="sarif",
-        help="Output format (default: sarif).",
+        help="Output format (default: text on a terminal, sarif in a pipe or with --output).",
     )
     scan.add_argument(
         "--output",
@@ -178,7 +187,7 @@ def _relativize(findings: list[Finding], root: Path) -> list[Finding]:
 
 
 def _collect(args: argparse.Namespace, root: Path):
-    """Run the deterministic scan; returns (findings relative to root, registry)."""
+    """Run the deterministic scan: findings relative to root, registry, coverage."""
     registry = build_default_registry(online=args.online)
     if args.semantic:
         # Lazy import: the model runtime is only imported when --semantic is
@@ -193,18 +202,40 @@ def _collect(args: argparse.Namespace, root: Path):
 
     parsers = {name: cls() for name, cls in _PARSERS.items()}
     python_parser = PythonSourceParser()
-    targets = []
-    for rel in discover_files(root, tuple(args.exclude)):
-        abs_path = root / rel
-        if rel.name.endswith(".py"):
-            targets.extend(python_parser.parse(abs_path))
-            continue
-        parser = parsers.get(rel.name)
-        if parser is None:
-            continue
-        targets.extend(parser.parse(abs_path))
+    context = RepoContext(root)
+    found = discover(root, tuple(args.exclude))
+    coverage = Coverage(
+        not_analyzed={
+            language: [path.as_posix() for path in paths]
+            for language, paths in found.not_analyzed.items()
+        }
+    )
+    for rel, error in found.unreadable_dirs:
+        coverage.add_unreadable(rel.as_posix(), error)
 
-    return _relativize(engine.run(targets), root), registry
+    targets = []
+    for rel in found.inputs:
+        is_python = rel.name.endswith(".py")
+        parser = python_parser if is_python else parsers[rel.name]
+        parsed = []
+        try:
+            parsed = parser.parse(root / rel)
+            context.annotate(parsed, rel)
+            coverage.add_read("Python" if is_python else rel.name, rel.as_posix())
+        except Exception as exc:  # noqa: BLE001 - one hostile file must not hide the others
+            coverage.add_unreadable(rel.as_posix(), exc)
+            if isinstance(exc, ParseError):
+                parsed = exc.targets
+        targets.extend(parsed)
+        coverage.mcp_tools += sum(target.payload.get("tools", 0) for target in parsed)
+
+    findings = merge_unavailable(engine.run(targets))
+    for target, error in engine.failures:
+        path = Path(target.location.path).relative_to(root).as_posix()
+        coverage.add_unreadable(path, error)
+    for path, reason in sorted(coverage.unreadable.items()):
+        print(f"error: could not read {path}: {reason}", file=sys.stderr)
+    return _relativize(findings, root), registry, coverage
 
 
 def _run_scan(args: argparse.Namespace) -> int:
@@ -213,15 +244,21 @@ def _run_scan(args: argparse.Namespace) -> int:
         print(f"error: not a directory: {args.path}", file=sys.stderr)
         return 2
 
-    findings, registry = _collect(args, root)
+    findings, registry, coverage = _collect(args, root)
 
-    if args.format == "text":
-        content = format_findings(findings)
+    # A person reads a terminal; a program reads a pipe or a file.
+    default = "text" if sys.stdout.isatty() and not args.output else "sarif"
+    if (args.format or default) == "text":
+        content = format_report(findings, coverage)
     else:
-        content = SARIFWriter().dumps(findings, registry, online=args.online)
+        content = SARIFWriter().dumps(
+            findings, registry, online=args.online, coverage=coverage
+        )
 
     _emit(content, args.output)
 
+    if coverage.unreadable:
+        return 2  # whatever the findings: part of the input escaped the rules
     fail_rank = _RANK[args.fail_on]
     if any(_RANK[f.level] >= fail_rank for f in findings):
         return 1
@@ -232,13 +269,18 @@ def _emit(content: str, output: str | None) -> None:
     if output:
         out = Path(output)
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(content, encoding="utf-8")
+        out.write_text(content, encoding="utf-8", errors="backslashreplace")
     else:
-        sys.stdout.write(content)
+        # Names come from scanned files: some have no encoding for this terminal.
+        encoding = sys.stdout.encoding or "utf-8"
+        sys.stdout.write(content.encode(encoding, "backslashreplace").decode(encoding))
 
 
 def _run_triage(args: argparse.Namespace) -> int:
-    """Advisory: explains findings, never changes them nor the exit code (ADR-0011)."""
+    """Advisory: explains findings, never changes them nor the exit code (ADR-0011).
+
+    A file that could not be read is a scan failure, not a finding: exit code 2.
+    """
     try:
         from .triage import graph as triage_graph
     except ImportError:
@@ -249,12 +291,12 @@ def _run_triage(args: argparse.Namespace) -> int:
         print(f"error: not a directory: {args.path}", file=sys.stderr)
         return 2
 
-    findings, registry = _collect(args, root)
+    findings, registry, coverage = _collect(args, root)
     ranked = sorted(findings, key=lambda f: -_RANK[f.level])[: max(0, args.max_findings)]
     items = [
         {"rule_id": f.rule_id, "level": f.level, "path": f.location.path,
          "line": f.location.start_line, "column": f.location.start_column,
-         "message": f.message, "snippet": f.location.snippet or ""}
+         "message": f.message, "snippet": redact_urls(f.location.snippet or "")}
         for f in ranked
     ]
     triaged = triage_graph.run(str(root), items)
@@ -266,7 +308,9 @@ def _run_triage(args: argparse.Namespace) -> int:
     elif args.format == "sarif":
         import json
 
-        doc = SARIFWriter().render(findings, registry, online=args.online)
+        doc = SARIFWriter().render(
+            findings, registry, online=args.online, coverage=coverage
+        )
         by_key = {(t["rule_id"], t["path"], t["line"]): t for t in triaged}
         for result in doc["runs"][0]["results"]:
             region = result["locations"][0]["physicalLocation"].get("region", {})
@@ -277,14 +321,13 @@ def _run_triage(args: argparse.Namespace) -> int:
                     "explanation", "fix", "evidence", "source", "grounded")}}
         content = json.dumps(doc, indent=2, sort_keys=True, ensure_ascii=True) + "\n"
     else:
-        content = _format_triage(triaged)
+        content = _format_triage(triaged) or coverage.verdict_without_findings() + "\n"
+        content += "\n" + coverage.as_text()
     _emit(content, args.output)
-    return 0
+    return 2 if coverage.unreadable else 0
 
 
 def _format_triage(triaged: list[dict]) -> str:
-    if not triaged:
-        return "No findings.\n"
     blocks = []
     for t in triaged:
         tag = "llm, grounded" if t["source"] == "llm" else "rules (no model answer kept)"

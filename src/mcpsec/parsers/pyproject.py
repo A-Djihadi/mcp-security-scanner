@@ -7,7 +7,7 @@ from pathlib import Path
 
 from ..errors import ParseError
 from ..model import SourceLocation, Target, TargetKind
-from ._common import is_pinned_python, normalize_path, split_pep508
+from ._common import is_pinned_python, normalize_path, read_text, split_pep508
 from ._json_pos import LineIndex
 
 
@@ -20,34 +20,32 @@ class PyprojectParser:
     """
 
     def parse(self, path: Path) -> list[Target]:
-        text = path.read_text(encoding="utf-8")
+        text = read_text(path)
         try:
             data = tomllib.loads(text)
         except tomllib.TOMLDecodeError as exc:
-            raise ParseError(f"invalid TOML in {path}: {exc}") from exc
+            raise ParseError(f"invalid TOML: {exc}") from exc
 
         index = LineIndex(text)
         targets: list[Target] = []
 
         project = data.get("project", {}) or {}
+        private = any("private ::" in str(c).lower() for c in project.get("classifiers", []) or [])
+        launcher = "uvx" if project.get("scripts") and not private else None
         for spec in project.get("dependencies", []) or []:
-            targets.append(
-                _dependency_target(path, text, index, "project.dependencies", spec)
-            )
+            target = _dependency_target(path, text, index, spec)
+            target.payload["launcher"] = launcher
+            targets.append(target)
 
-        for group, specs in (project.get("optional-dependencies", {}) or {}).items():
+        for specs in (project.get("optional-dependencies", {}) or {}).values():
             for spec in specs or []:
-                targets.append(
-                    _dependency_target(
-                        path, text, index, f"project.optional-dependencies.{group}", spec
-                    )
-                )
+                targets.append(_dependency_target(path, text, index, spec))
 
         return targets
 
 
 def _dependency_target(
-    path: Path, text: str, index: LineIndex, section: str, spec: str
+    path: Path, text: str, index: LineIndex, spec: str
 ) -> Target:
     name, version_spec = split_pep508(spec)
     offset = _locate(text, spec)
