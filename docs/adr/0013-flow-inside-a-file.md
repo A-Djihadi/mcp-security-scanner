@@ -29,6 +29,17 @@ another `finally`, so that levels do not multiply the work. A `break` or a `cont
 `finally` changes to the end of the loop. After `with contextlib.suppress(...)`, under any
 name it is imported as, the code goes on from every value of the block.
 
+**A field is worth what its object says until it is written.** After
+`if not args.path: args.path = "."`, `args.path` may still hold the input: where paths meet, one that
+did not write a field brings the value the field had before, taken from its object. When a name is
+given another object, its fields are those of the new object. One hundred fields are followed for each
+object. The next ones are worth what the object says, and input written to them counts for all of it.
+
+**A turn of a loop reaches the next ones.** What a turn leaves is where the next one may start. The
+outermost loop is read until its turns leave nothing new, twice at least and eight times at most. A
+loop inside it is read once each time, and starts from what its own turns left the time before: nested
+loops do not multiply the work.
+
 **Follow arguments inside a file.** An argument given to a function, method or inner function of
 the same file taints the matching parameter there, with the shape of the argument list
 (`run(["git", "log", x])` stays a warning). The alert is on the dangerous call, once, however many
@@ -105,6 +116,8 @@ to be the first cause of false errors.
 - A block interrupted inside a context manager that absorbs exceptions, other than a direct call to
   `contextlib.suppress`: one written in the project, one from another library, or a `suppress(...)`
   kept in a variable first. It is read as an ordinary `with`, which ends or lets the exception out.
+- Input that needs more than eight turns of a loop to reach a dangerous call, passed from one variable
+  to another at each turn.
 - `shlex.quote` is trusted wherever the result is placed, also as the name of the program.
 
 ## What we accept to report wrongly
@@ -119,6 +132,11 @@ to be the first cause of false errors.
   can fail. Every statement is assumed to be able to.
 - A value that an inner `finally` always replaces, in the handler of an outer `try`. The same after a
   loop left by a `break` or a `continue` that goes through the `finally`.
+- A key of a dictionary that held input and is then always replaced (`args["name"] = "a"`). Keys are not
+  followed one by one: a dictionary can be changed through a computed key, `update` or another name,
+  and forgetting its input would lose real flows.
+- A field made safe on an object, once a call returns that object under the same name
+  (`args = args.model_copy()`). It is read as a new object.
 - A tool whose purpose is to run the SQL or the command it is given. The flow is real; whether it is
   acceptable depends on who can call the tool.
 

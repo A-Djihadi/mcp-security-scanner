@@ -21,6 +21,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — versioning:
 - `FLOW-*`: the parameters of a resource address (`@mcp.resource("log://{name}")`) are input.
 - `FLOW-*`: a `try` block or a `with contextlib.suppress(...)` may stop at any statement. Handlers,
   `finally` and what follows `suppress` see every value a variable had in the block (ADR-0013).
+- `FLOW-*`: a field written on one path only (`if not args.path: args.path = "."`) keeps the input of
+  its object on the other paths, and a name given another object takes the fields of that object.
+- `FLOW-*`: what a turn of a loop leaves reaches the next ones, also for a loop inside a loop.
 - `DEP-known-vulnerability`: a note names a vulnerability that OSV.dev lists for a dependency but has
   no record of.
 
