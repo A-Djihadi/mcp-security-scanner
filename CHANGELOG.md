@@ -24,6 +24,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — versioning:
 - `FLOW-*`: a field written on one path only (`if not args.path: args.path = "."`) keeps the input of
   its object on the other paths, and a name given another object takes the fields of that object.
 - `FLOW-*`: what a turn of a loop leaves reaches the next ones, also for a loop inside a loop.
+- `FLOW-*`: input in the default value of an inner function (`def inner(p, q=name)`), and what an
+  inner function writes to a `nonlocal` variable (ADR-0013).
 - `DEP-known-vulnerability`: a note names a vulnerability that OSV.dev lists for a dependency but has
   no record of.
 

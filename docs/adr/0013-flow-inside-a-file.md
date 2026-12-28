@@ -45,6 +45,11 @@ the same file taints the matching parameter there, with the shape of the argumen
 (`run(["git", "log", x])` stays a warning). The alert is on the dangerous call, once, however many
 tools reach it. What a function returns is still judged as in ADR-0012.
 
+**An inner function shares the variables around it.** A default value (`def inner(p, q=name)`) is
+computed in the function around, so its input counts whatever the call gives. What an inner function
+may write to a `nonlocal` variable, at any point of its body, is added to every value that variable
+has in the functions around it. The order of the calls is not looked at.
+
 **Bounded work.** A function is read again only when one of its parameters, a variable around it,
 or the result of a function it calls has changed. What is known only grows, so this ends. A budget
 proportional to the size of the file stops anything else: the file is then reported as not read,
@@ -118,6 +123,13 @@ to be the first cause of false errors.
   kept in a variable first. It is read as an ordinary `with`, which ends or lets the exception out.
 - Input that needs more than eight turns of a loop to reach a dangerous call, passed from one variable
   to another at each turn.
+- An inner function knows the last value of a variable of the function around it, not the ones
+  before: with `a = name`, then `a = inner()` where `inner` returns `a`, the input is lost.
+- An object that an inner function changes without `nonlocal` (`items.append(p)`, `job.name = p`), and
+  what one inner function writes to a `nonlocal` variable that another one has just set.
+- An assignment inside an `and` or an `or` is read as always done: after
+  `flag() and (line := "a")`, `line` is taken for `"a"` even if it held input. Real tools hardly ever
+  do this, and keeping the old value would report protected code.
 - `shlex.quote` is trusted wherever the result is placed, also as the name of the program.
 
 ## What we accept to report wrongly
@@ -135,6 +147,9 @@ to be the first cause of false errors.
 - A key of a dictionary that held input and is then always replaced (`args["name"] = "a"`). Keys are not
   followed one by one: a dictionary can be changed through a computed key, `update` or another name,
   and forgetting its input would lose real flows.
+- A `nonlocal` variable that an inner function gives input to, then made safe in the function around
+  (`line = shlex.quote(line)`): the inner function may run again. The same for a variable of the same
+  name in a function further out.
 - A field made safe on an object, once a call returns that object under the same name
   (`args = args.model_copy()`). It is read as a new object.
 - A tool whose purpose is to run the SQL or the command it is given. The flow is real; whether it is

@@ -37,6 +37,9 @@ Early development: only `main` receives fixes.
 - The flow rules assume that a `try` block or a `with contextlib.suppress(...)` may stop at any
   statement. Another context manager that absorbs exceptions is not recognized: a value that only
   reaches a dangerous call because such a block was interrupted is missed (ADR-0013).
+- Inner functions are followed with limits: one only knows the last value of a variable of the
+  function around it (`a = name`, then `a = inner()` where `inner` returns `a`, is missed), and what
+  it adds to an object without `nonlocal` (`items.append(p)`) is not seen outside (ADR-0013).
 - Detection is **signature-based** (see the rule table in the README). A clean scan is not a
   proof of safety: obfuscated or novel patterns can be missed. Please report false negatives
   through the private channel above when they reveal a bypass.
