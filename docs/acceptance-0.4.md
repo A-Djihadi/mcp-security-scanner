@@ -1,6 +1,6 @@
 # Acceptance cases for 0.4.0
 
-58 flaws and 58 safe programs, written for this purpose with invented names. T25 copies this file
+60 flaws and 58 safe programs, written for this purpose with invented names. T25 copies this file
 as a test: `tests/test_js_acceptance.py` reads the blocks below, so the list stays in one place.
 A ticket is done when the cases that carry its number pass. A case is never edited to make it pass.
 
@@ -538,18 +538,44 @@ import { execSync } from "node:child_process";
 export const ping = (host: string) => execSync(`ping ${host}`).toString();
 ```
 
-### F57 T32 FLOW-argument-injection warning
+### F57 T26 FLOW-argument-injection warning
 ```ts
 server.registerTool("log", { inputSchema: { option: z.string() } }, async ({ option }) => {
   execFile("git", ["log", `--${option}`]);
 });
 ```
 
-### F58 T32 FLOW-argument-injection warning
+### F58 T26 FLOW-argument-injection warning
 ```ts
 server.registerTool("log", { inputSchema: { branch: z.string() } }, async ({ branch }) => {
   execFile("git", ["log", branch, "--", "README.md"]);
 });
+```
+
+### F59 T29 FLOW-shell-injection error
+```ts
+const tools = [
+  { name: "echo", description: "Echo a note", schema: { note: z.string() }, run: async (args) => args.note },
+  { name: "ping", description: "Ping a host", schema: { host: z.string() }, run: async (args) => execSync(`ping -c 1 ${args.host}`).toString() },
+];
+for (const t of tools) {
+  server.tool(t.name, t.description, t.schema, async (args) => ({ content: [{ type: "text", text: await t.run(args) }] }));
+}
+```
+
+### F60 T30 FLOW-shell-injection error
+```ts
+import { tools } from "./tools.js";
+for (const t of tools) {
+  server.tool(t.name, t.description, t.schema, async (args) => ({ content: [{ type: "text", text: await t.run(args) }] }));
+}
+// file: tools.ts
+import { execSync } from "node:child_process";
+import { z } from "zod";
+export const tools = [
+  { name: "echo", description: "Echo a note", schema: { note: z.string() }, run: async (args) => args.note },
+  { name: "ping", description: "Ping a host", schema: { host: z.string() }, run: async (args) => execSync(`ping -c 1 ${args.host}`).toString() },
+];
 ```
 
 ## Safe programs
@@ -1030,23 +1056,39 @@ import { pool } from "./db.js";
 export const findBoat = (name: string) => pool.query("SELECT * FROM boats WHERE name = $1", [name]);
 ```
 
-### S56 T32
+### S56 T29
 ```ts
-server.registerTool("log", { inputSchema: { path: z.string() } }, async ({ path }) => {
-  execFile("git", ["log", "--oneline", "--", path]);
+const tools = [
+  { name: "echo", description: "Echo a note", schema: { note: z.string() }, run: async (args) => args.note },
+  { name: "wait", description: "Wait", schema: { seconds: z.number() }, run: async (args) => execSync(`sleep ${args.seconds}`).toString() },
+];
+for (const t of tools) {
+  server.tool(t.name, t.description, t.schema, async (args) => ({ content: [{ type: "text", text: await t.run(args) }] }));
+}
+```
+
+### S57 T29
+```ts
+const tools = {
+  echo: { description: "Echo a note", schema: { note: z.string() }, run: async (args) => args.note },
+  wait: { description: "Wait", schema: { seconds: z.number() }, run: async (args) => execSync(`sleep ${args.seconds}`).toString() },
+};
+Object.entries(tools).forEach(([name, { description, schema, run }]) => {
+  server.registerTool(name, { description, inputSchema: schema }, async (args) => ({ content: [{ type: "text", text: await run(args) }] }));
 });
 ```
 
-### S57 T32
+### S58 T30
 ```ts
-server.registerTool("list", { inputSchema: { dir: z.string() } }, async ({ dir }) => {
-  execFile("ls", ["-l", `./${dir}`]);
-});
-```
-
-### S58 T32
-```ts
-server.registerTool("log", { inputSchema: { author: z.string() } }, async ({ author }) => {
-  execFile("git", ["log", `--author=${author}`]);
-});
+import { tools } from "./tools.js";
+for (const t of tools) {
+  server.tool(t.name, t.description, t.schema, async (args) => ({ content: [{ type: "text", text: await t.run(args) }] }));
+}
+// file: tools.ts
+import { execSync } from "node:child_process";
+import { z } from "zod";
+export const tools = [
+  { name: "echo", description: "Echo a note", schema: { note: z.string() }, run: async (args) => args.note },
+  { name: "wait", description: "Wait", schema: { seconds: z.number() }, run: async (args) => execSync(`sleep ${args.seconds}`).toString() },
+];
 ```

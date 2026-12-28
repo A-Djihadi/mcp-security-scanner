@@ -80,18 +80,20 @@ handles; no new set of classes is created.
 | B. A neutral form for both languages | about 1,600 lines | 1,836 lines: `walker`, `module`, `types`, `names` | high: all that 0.3.0 proved is rewritten |
 | C. A second engine beside the first | at least 1,270 lines, plus the reader | 0 | none, but each fix is written twice |
 
-A was tried twice, with a prototype kept out of this repository and the 0.3.0 engine: only its tables
+A was tried three times, with a prototype kept out of this repository and the 0.3.0 engine: only its tables
 of names were swapped.
 
 | Prototype | Its own list | A second list, by someone else |
 |---|---|---|
 | First, 807 lines | 40 of 40 flaws, 39 of 40 safe programs | 33 of 40, 31 of 40 |
-| Second, 1,124 lines, with decision 5 | 58 of 58, 57 of 58 | not run: the list is hidden |
+| Second, 1,124 lines, with decision 5 | 58 of 58, 57 of 58 | 39 of 40, 38 of 40 |
+| Third, 1,190 lines, with the loops | 60 of 60, 57 of 58 | not run |
 
 The author of a list and of a prototype flatters himself, and the second column shows by how much. The
-misses gave decision 5. The safe program still reported is S38: the prototype does not read
-`Schema.parse`, which T29 asks for. The second prototype also needs the change of `argv.py` described
-in decision 6. For B and C the numbers are the current size of the files concerned.
+misses of the first gave decision 5. The safe program still reported is S38: the prototype does not read
+`Schema.parse`, which T29 asks for. The second prototype also held a change of `argv.py` that is now
+refused (see "Considered and rejected"), so a safe program of that kind in the second list is reported
+again. For B and C the numbers are the current size of the files concerned.
 
 Option C is what the current work on interrupted blocks argues against: that fix changes over 100
 lines of the engine. With A, JavaScript gets it for free. The prototype gives the same result on
@@ -106,8 +108,8 @@ that branch.
   `switch` becomes a loop that runs once, so `break` and falling through to the next case are the
   engine's own exits, and no case is copied.
 - **Bounded work.** The budget is proportional to the lowered tree, as today.
-- **Python does not move**, except for the three forms of decision 6. The 421 cases of
-  `test_taint.py` and `test_flow_engine.py` pass without edit.
+- **Python does not move.** The 421 cases of `test_taint.py` and `test_flow_engine.py` pass without
+  edit.
 
 ### Interface
 
@@ -207,7 +209,7 @@ The second run on real code raised 8 errors, all false once read. They gave thes
 - `query({ text, values })` is judged on `text`. An object built elsewhere is a warning.
 - `` sql`... ${x}` `` binds its values. Only the functions called `...Unsafe` and `raw` do not.
 
-After these rules and those of decision 5, the prototype gives 1 error and 4 warnings on the 73
+After these rules and those of decision 5, the second and third prototypes give 1 error and 4 warnings on the 73
 repositories that have a candidate file. All 5 are false: a loop over pairs of a fixed column and an
 input, and four calls to an `execute` that is not a database. **These sets hold no true flaw that we
 know of, so they cannot tell the precision of 0.4.0.** The last ticket measures it on repositories nobody has looked at.
@@ -265,6 +267,7 @@ TypeScript. They count repositories, not flaws.
 | `Base.extend(o)`, `safeExtend`, `merge`, `pick`, `omit`, `partial`, `required`, `{ ...P.shape }` | 8 for `extend`, 4 for the others | The fields are computed. In `extend` and `merge` the right side wins. If one part is not found, **every** field is open, since that part may replace any of them | T27 |
 | `sh.run(x)` where `sh` is an object of functions, exported or not | 6 | The call goes to that member and to no other. `this.other()` inside the object too | T29, T30 |
 | The tool found by its name | 13 use `tools/call` | see below | T29 |
+| `for (const t of tools) server.tool(t.name, …)` | 5 or 6 of 40, counted on the syntax tree: 10 of 702 registrations | see below | T29, T30 |
 
 **The tool found by its name.** We read what the handlers of the 13 repositories do with the name. In 8,
 the handler sends the name and the arguments to a remote server. No tool runs there, and there is nothing
@@ -285,60 +288,48 @@ collect the tools before the SDK gets them. If the call is followed into that fu
 lost: a first try lost 25 of 564 in the study. A call named `registerTool` or `tool` with a name and a
 handler is a registration, whatever the object is.
 
-After these rules, the study still gives 564 registrations and 561 handlers reached, in 35 s, with a peak
-of 323 MB.
+**Tools registered in a loop.** The usual form gives a function written in place:
+`server.tool(t.name, t.description, t.schema, async (args) => t.run(args))`. The second prototype saw one
+tool there and followed nothing: 0 of 11 variants, each a real flaw. The rule: **the registration is
+read once for each element of the list, and the loop variable stands for that element.** So each tool
+keeps its own schema with its own function. If all the schemas were joined, a tool that takes only a
+number would be reported because its neighbour takes a text.
 
-## Decision 6: an argument that cannot be read as an option
+- Read: `for … of`, `forEach` and `map`; the variable or its parts (`const { name, run } of tools`);
+  `Object.values(o)` and `Object.entries(o)`; a list of the same file or an imported one.
+- Only the registration is repeated, not the rest of the loop. Each copy is made of new nodes, and
+  counts in the budget.
+- When the list is not known, the registration is read once, as one tool with every field open.
 
-`FLOW-argument-injection` says "the program may read it as an option". Today it also says so when the
-usual fix is in place, in Python as in JavaScript. The rule changes for both, in `argv.py`. In these three
-cases, and only these, an argument that holds input gives no warning:
-
-1. The element is written with a literal start that is not a dash: `` `./${x}` ``, `f"origin/{x}"`,
-   `"./" + x`.
-2. Its literal start is a dash and holds `=`: `` `--name=${x}` ``. The option is chosen by the program,
-   the input is only its value.
-3. A literal `"--"` comes before it in the same list, and the program is a literal that is not on this list
-   of programs for which `"--"` protects from nothing: `find`, `echo`, `npm`, `npx`, `pnpm`, `yarn`, `bun`, `bunx`, `uvx`,
-   `cargo`, `docker`, `podman`, `kubectl`. `npm run x -- args` hands the options to the script
-   ([npm](https://docs.npmjs.com/cli/v11/commands/npm-run)), `cargo run --` to the program
-   ([Cargo](https://doc.rust-lang.org/cargo/commands/cargo-run.html)). GNU `find . -- -maxdepth 0`
-   answers `unknown predicate`: it still reads what follows as an expression.
-
-What is not enough, and keeps the warning:
-
-- a start such as `-n` or `--`, which leaves the choice of the option to the input;
-- the option written before, `["-n", x]`: we do not know whether that option takes a value;
-- a `"--"` after the input, in a condition, or in a list whose content is not known;
-- a program that is not written in the code;
-- a start given by another variable: `const a = "./" + x`, then `[a]`.
-
-Errors do not move. `` ["sh", `./${x}`] `` still runs a script chosen by the input, and `["ssh", "--", x]`
-is still judged as today. A program outside the list that ignores `--` will be missed. We accept it: the
-finding is a warning, and most programs follow the convention.
-
-Tried on the 0.3.0 engine: its 421 tests pass, and 8,672 real Python files that mention MCP give the same
-17 alerts before and after, 5 of them for this rule.
+The third prototype reads the 11 variants, and stays silent on 11 safe twins. On the real code it
+finds 34 more tools in 3 repositories (598 registrations and 595 handlers reached in the study, instead
+of 564 and 561), and not one more alert. In the other loops the list is a parameter, is made by a
+function, or comes from a remote server when the program runs.
 
 ## What makes 0.4.0 a success
 
-1. The 58 flaws and the 58 safe programs of [acceptance-0.4.md](../acceptance-0.4.md) pass, and a second list, written by someone
+1. The 60 flaws and the 58 safe programs of [acceptance-0.4.md](../acceptance-0.4.md) pass, and a second list, written by someone
    else and unseen by the implementer, gives at least 36 of 40 on each side.
 2. At least 80 % of the errors are justified on a fresh sample (ticket T31), the reading of every
    error being written down. With fewer than 20 errors, we publish the count, not a percentage.
 3. Time on the study, one process, on the machine of these measures (8 AMD EPYC cores): at most
    60 s for the 58 repositories that have a candidate file, at most 20 s for the slowest, at most 500 MB.
-   The second prototype takes 35 s, 16 s and 323 MB.
-4. On Python, `FLOW-argument-injection` disappears in the three cases of decision 6. No other alert
-   appears, disappears or changes level, and no slowdown above 5 %.
+   The second prototype takes 35 s, 16 s and 323 MB; the third, 42 s,
+   18 s and 323 MB on a busier machine.
+4. No change in the alerts on Python, and no slowdown above 5 %.
 5. A scan without the extra gives the same alerts as 0.3.0.
 
 ## What 0.4.0 will not see
 
 - A dangerous call more than two files away, or reached through an alias (`@/`) or another package
   of the monorepo.
-- A tool declared by another framework, by `addTool`, by a loop over a list built elsewhere, or by a
-  class with decorators. The report counts the tools it recognized, so the gap shows.
+- A tool declared by another framework, by `addTool`, or by a class with decorators. The report counts
+  the tools it recognized, so the gap shows.
+- Tools registered in a loop whose list is a parameter, is made by a function, or is known only when
+  the program runs. The report counts such a loop as one tool.
+- A handler made by a function (`make("ping")`). None in the 40 repositories where we looked.
+- A handler that is a bound method (`this.ping.bind(this)`). None in these 40 either.
+- A command started through a field of a class that holds `promisify(exec)`. None in these 40 either.
 - A table of tools filled piece by piece (`handlers.set("ping", f)`, `T.ping = f`), made by a function
   (`defineTool({...})`), or kept in a field of a class.
 - A handler that sends the call to another server: what runs there is not in the code. The report counts
@@ -347,11 +338,18 @@ Tried on the 0.3.0 engine: its 421 tests pass, and 8,672 real Python files that 
 - MCP resources and prompts.
 - `execa`, `zx`, `shelljs`, `cross-spawn`, `Bun.$`, `vm`, `fork`, and files or addresses chosen by
   the caller (path traversal, SSRF): there is no rule for these, in Python either.
-- An option injected into a program that ignores `--` and is not in our list.
 - A value kept in an object shared by two functions, changed inside a callback, or sent by an event.
 - Vue and Svelte files, and generated code.
 
-And it will be wrong on: a check against a list of allowed values, a string with a strict `regex`, a
+And it will be wrong on two forms worth a line of their own:
+
+- An argument protected by the usual fix, `["log", "--", x]`, `` [`./${x}`] `` or `` [`--name=${x}`] ``, still
+  gives the warning `FLOW-argument-injection`, as in Python today. The reason is in "Considered and
+  rejected".
+- A SQL placeholder numbered by the list of values, `` `name = $${values.push(x)}` ``, gives an error although
+  the query is safe. None in the 40 repositories.
+
+It will also be wrong on: a check against a list of allowed values, a string with a strict `regex`, a
 schema chosen in a table with the tool (`tool.schema.parse(args)`, all arguments stay open), a number
 computed by `reduce`, a safe prefix kept in a variable before the argument list, SQL pieces assembled by a helper or in a loop over pairs, and tools made to run the SQL or the command they are given.
 
@@ -362,3 +360,14 @@ computed by `reduce`, a safe prefix kept in a variable before the argument list,
 - **Semgrep or CodeQL**: rejected in ADR-0009 for the same reasons.
 - **Tree-sitter for Python too**: `ast` is exact and free.
 - **One file only, as for Python**: see decision 3.
+- **No warning when an argument "cannot be read as an option"**, that is after `"--"`, or when it starts
+  with `./` or `--name=`. A first version of this document had it, for both languages. A review
+  proved by execution 15 Python flaws where the input chooses a program. The engine reports all of
+  them today; with that rule 13 became silent. The value may itself be a command
+  (`git -c core.sshCommand=…`, `--upload-pack=…`), `--` may mean "run what follows" (`sudo -u app -- …`,
+  `uv run -- …`), and an option may start with another sign (`vi +…`). A list of what is allowed, program
+  by program and option by option, would be right but has to be kept up to date, and it gains
+  nothing we can measure: the same 17 alerts on 8,672 real Python files with or without the rule, and no
+  alert of this kind in the 73 repositories with JavaScript or TypeScript. A false warning costs less
+  than a silent flaw. To be opened again if real code shows such false warnings: by a list of what is
+  allowed, never by a list of exceptions.

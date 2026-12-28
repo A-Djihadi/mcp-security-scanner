@@ -36,7 +36,7 @@ honoring the blocking edges:
 4. **After T11+T12:** T17/T18/T19 (registry dependency rules).
 5. **Owner-gated:** T21 (default embedder — model choice), T24 (PyPI publish). Do **not** start these until the owner
    answers the corresponding question in `docs/phase2-owner-actions.md`.
-6. **0.4.0, JavaScript and TypeScript (T23):** T25 to T32, in `docs/tickets-0.4.md`.
+6. **0.4.0, JavaScript and TypeScript (T23):** T25 to T31, in `docs/tickets-0.4.md`.
 
 ## Stack (exact)
 

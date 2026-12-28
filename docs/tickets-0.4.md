@@ -1,15 +1,14 @@
 # Tickets for 0.4.0: flow rules on JavaScript and TypeScript
 
 This splits T23. Read [ADR-0014](adr/0014-javascript-and-typescript.md) first: it holds the
-decisions, the measures and the limits. The cases F01 to F58 and S01 to S58 are in
+decisions, the measures and the limits. The cases F01 to F60 and S01 to S58 are in
 [acceptance-0.4.md](acceptance-0.4.md).
 
 ```
 T25 ─┬─▶ T26 ──────────┐
      ├─▶ T27 ─┬─▶ T29 ─┼─▶ T31
      ├─▶ T28 ─┘        │
-     └─▶ T30 ──────────┤
-T32 ───────────────────┘
+     └─▶ T30 ──────────┘
 ```
 
 Start after `fix/interrupted-blocks` is merged: T25 and T29 touch the same functions.
@@ -18,7 +17,7 @@ Start after `fix/interrupted-blocks` is merged: T25 and T29 touch the same funct
 ones pass. A case is never edited to pass; if one is wrong, say so in the pull request. Nothing in a
 test, a comment or a commit names a scanned repository. `uv run pytest` and `uv run ruff check src
 tests` are green, and the existing cases of `tests/test_taint.py` and `tests/test_flow_engine.py` are
-unchanged. Only T32 adds cases there.
+unchanged.
 
 ---
 
@@ -76,7 +75,10 @@ the argument list `argv.py` already judges.
 
 **Acceptance criteria**
 
-- [ ] F10 to F20, F44, F45 are found. F20 is a warning, `FLOW-argument-injection`.
+- [ ] F10 to F20, F44, F45, F57, F58 are found. F20, F57 and F58 are warnings, `FLOW-argument-injection`.
+- [ ] `["log", "--", x]`, `` [`./${x}`] `` and `` [`--name=${x}`] `` are the same warning, in JavaScript and in Python.
+      `argv.py` does not change. A comment in the test names "Considered and rejected" of ADR-0014, so
+      nobody "fixes" it.
 - [ ] S11 to S14, S44 give nothing.
 - [ ] `(await import("child_process")).exec(x)`, `const cp = await import(…)` and `{ exec: go }` are found. The
       name does not leave its block: the same name in another function is not the module.
@@ -137,12 +139,19 @@ which each come from a false alert on real code.
 
 **What to build.** `setRequestHandler(CallToolRequestSchema, …)` and `setRequestHandler("tools/call",
 …)`, with `switch`, `if`, or a table of handlers: object, list or `Map`, as in ADR-0014, decision 5.
-Objects of functions. Methods of a class. A handler inside a
+Tools registered in a loop. Objects of functions. Methods of a class. A handler inside a
 wrapper. `Schema.parse(x)` and `(await Schema.safeParse(x)).data` give a value checked by `Schema`.
 
 **Acceptance criteria**
 
-- [ ] F32, F33, F34, F37, F50 to F54 are found. S37, S38, S49 to S53 give nothing.
+- [ ] F32, F33, F34, F37, F50 to F54, F59 are found. S37, S38, S49 to S53, S56, S57 give nothing.
+- [ ] A loop, one flaw and one safe program for each form: `for … of`, `forEach`, the variable taken apart,
+      `t.run` given directly, `Object.values`, `Object.entries`, a list made of `[...others]`, a loop inside a
+      function that receives the server.
+- [ ] In a loop, the schema of one tool never opens or closes a field of another. The number of tools is
+      the number of elements. A list that is not known counts as one tool, and a flaw written in the
+      handler itself is still found.
+- [ ] A loop over 300 tools: under 3 s. No node object appears twice.
 - [ ] `T[name].handler(args)`, `T.find(…).handler(args)`, `T.get(name)(args)`, each in one expression and
       through a variable, and with `?.`. A `Map` made of `Object.entries(o)` and of
       `xs.map((t) => [t.name, t])`.
@@ -167,9 +176,9 @@ imports, two steps, as in ADR-0014, decision 3. The files are read by the parser
 
 **Acceptance criteria**
 
-- [ ] F38, F39, F40, F55, F56 are found, and the alert is in the file of the dangerous call. S39, S40,
-      S54, S55 give nothing.
-- [ ] A table of tools whose elements come from other files. An object of functions exported by name, by
+- [ ] F38, F39, F40, F55, F56, F60 are found, and the alert is in the file of the dangerous call. S39, S40,
+      S54, S55, S58 give nothing.
+- [ ] A table of tools, or the list of a loop, whose elements come from other files. An object of functions exported by name, by
       default, and read through `import * as`.
 - [ ] `await import("./x.js")` counts as one step.
 - [ ] Two tools of two files that reach the same call give one alert.
@@ -184,7 +193,7 @@ imports, two steps, as in ADR-0014, decision 3. The files are read by the parser
 
 ## T31: measure on servers nobody has read, then document (M)
 
-**Blocked by:** T26, T29, T30, T32.
+**Blocked by:** T26, T29, T30.
 
 **What to build.** The proof, and the words of the release.
 
@@ -201,28 +210,5 @@ imports, two steps, as in ADR-0014, decision 3. The files are read by the parser
 - [ ] If the 80 % is missed, the causes are fixed **once**, then measured on 40 other repositories. Both
       numbers are published.
 - [ ] README: table of inputs, the `js` extra, what is not seen. CHANGELOG, `docs/domain-model.md`
-      (new target), GLOSSARY ("Entry file", "Linked file"). The CHANGELOG says what changed for Python in
-      T32.
+      (new target), GLOSSARY ("Entry file", "Linked file").
 - [ ] The version is 0.4.0. The tag and the publication wait for the owner.
-
-## T32: an argument that cannot be read as an option (S)
-
-**Blocked by:** nothing in this file. It changes Python, so it is a pull request of its own. 0.3.0 does not
-wait for it.
-
-**What to build.** ADR-0014, decision 6, for both languages. `Arg` gains `start`, the literal text an element
-begins with. A pure function `may_be_option(argv)` in `argv.py`; `walker.py` asks it before it records
-`FLOW-argument-injection`.
-
-**Acceptance criteria**
-
-- [ ] F57, F58 are warnings. S56, S57, S58 give nothing. Until T26 is merged they are `xfail`; the same
-      five cases written in Python pass in this ticket.
-- [ ] In Python: f-string, `+`, `asyncio.create_subprocess_exec`, and a list extended with `append`.
-- [ ] One test for each line of "What is not enough", in Python.
-- [ ] One test for each program that goes on after `--`. The pull request cites its documentation or shows
-      the command and its output. A program that cannot be shown to do so leaves the list.
-- [ ] `["sh", f"./{x}"]`, `["ssh", "--", x]` and `[f"./{x}"]` give the same error as before.
-- [ ] After `sudo` or `env`, the program judged is the one they start.
-- [ ] The alerts on a fixed set of Python repositories, before and after: the only differences are
-      `FLOW-argument-injection` in the three cases. The pull request lists them.
