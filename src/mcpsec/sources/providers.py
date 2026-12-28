@@ -9,6 +9,7 @@ marked "to verify" and pinned by the test fixtures in ``tests/``.
 
 from __future__ import annotations
 
+import json
 import time
 from typing import Any
 from urllib.parse import quote
@@ -28,6 +29,7 @@ from ._http import (
 
 # Endpoints — exact host/paths are "to verify" against the live services.
 OSV_HOST = "api.osv.dev"
+OSV_MAX_PAGES = 20  # for one query
 OSV_BASE = f"https://{OSV_HOST}"  # to verify
 PYPI_JSON_BASE = "https://pypi.org/pypi"  # PyPI JSON API — to verify
 NPM_REGISTRY = "https://registry.npmjs.org"  # npm registry — to verify
@@ -139,10 +141,20 @@ class OSVProvider:
         input order. When a result carries ``next_page_token``, the same query is
         re-sent with ``page_token`` set; queries without a token are dropped from
         the follow-up request. See the fixtures in ``tests/``.
+
+        A page seen before, or more than ``OSV_MAX_PAGES``, raises
+        ``DataUnavailable``: a partial list would look like a complete one.
         """
         summaries: list[dict] = []
         active = list(queries)
+        seen: set[str] = set()
         while active:
+            page = json.dumps(active, sort_keys=True)
+            if page in seen or len(seen) == OSV_MAX_PAGES:
+                raise DataUnavailable(
+                    "OSV.dev querybatch pagination does not end", kind="malformed", host=OSV_HOST
+                )
+            seen.add(page)
             data = self.query_batch(active)
             results = data.get("results") if isinstance(data, dict) else None
             if not isinstance(results, list):
