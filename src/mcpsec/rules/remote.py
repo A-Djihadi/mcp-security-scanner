@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import re
 from typing import Protocol
-from urllib.parse import urlsplit
 
 from ..model import Finding, Target, TargetKind
 from ..sources import DataUnavailable
@@ -101,8 +100,8 @@ class MCPInsecureTransport:
         url = target.payload.get("url")
         if not isinstance(url, str) or not url:
             return []
-        scheme = urlsplit(url).scheme.lower()
-        if scheme != "http":
+        # Not parsed: a URL too broken for urlsplit must not stop the scan.
+        if not url.strip().lower().startswith("http:"):
             return []
         location = target.field_locations.get("url") or target.location
         return [
