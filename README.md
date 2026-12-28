@@ -105,7 +105,7 @@ printed only when everything was read. In SARIF, see `runs[0].properties.mcpsec.
 
 | Input | Rules |
 |-------|-------|
-| Python (`*.py`) | `FLOW-*`, from the parameters of functions decorated with `@….tool` or `@….call_tool`, and from `request.params` |
+| Python (`*.py`) | `FLOW-*`, from `request.params` and the parameters of MCP tools: functions decorated with `@….tool` or `@….call_tool`, or registered with `add_tool(f)` or `tool()(f)`. Parameters that FastMCP validates (`int`, `float`, `bool`, `Literal`) are trusted |
 | JavaScript, TypeScript, Go, Rust, other languages | none: listed as not analyzed |
 | `mcp.json`, `.mcp.json`, `claude_desktop_config.json`, `mcpServers` in `package.json` | `MCP-*` |
 | `server.json` (MCP registry manifest) | `MCP-*` on `remotes`, declared headers and package command lines; `DEP-*` on npm and PyPI packages |
@@ -116,10 +116,20 @@ printed only when everything was read. In SARIF, see `runs[0].properties.mcpsec.
 | `node_modules`, virtual environments, caches, `.git` | skipped, not listed |
 | `dist`, `build` | skipped, code and manifests listed as not analyzed |
 
-Known limits of the Python analysis: tools registered without a decorator, input passed to a
-sink inside another function or another file, and `asyncio.create_subprocess_*` are not
-followed. See [ADR-0009](docs/adr/0009-taint-flow-analysis.md) and
-[ADR-0012](docs/adr/0012-fewer-false-alarms.md).
+Known limits of the Python analysis:
+
+- Input is followed through the functions of one file. It is lost when it goes through another
+  file, an attribute shared by two methods, or a table of handlers.
+- Not recognized: a dangerous function under another name (`run = os.system`), and libraries
+  outside the tables (`paramiko`, `pexpect`, `os.exec*`).
+- Reported although it may be safe: input checked against a list of allowed values, or quoted
+  inside a helper function.
+- A tool made to run the SQL or the command it receives is reported: the flow is real, and
+  whether it is acceptable depends on who can call it.
+
+See [ADR-0009](docs/adr/0009-taint-flow-analysis.md),
+[ADR-0012](docs/adr/0012-fewer-false-alarms.md) and
+[ADR-0013](docs/adr/0013-flow-inside-a-file.md).
 
 ### Exit codes
 
@@ -147,7 +157,7 @@ A file that cannot be read never gives 0 or 1, whatever the findings: breaking t
 | `MCP-unreachable` | note | Remote endpoint refused the connection (`--online`). |
 | `FLOW-shell-injection` | error | Tainted MCP tool input reaches a shell, or picks the program or code to run (Python taint analysis). |
 | `FLOW-argument-injection` | warning | Tainted input is an argument of a fixed program started without a shell. |
-| `FLOW-sql-injection` | error | Tainted input reaches a SQL query sink. |
+| `FLOW-sql-injection` | error | Tainted input reaches a SQL query sink. A warning when nothing shows that the object is a database. |
 | `FLOW-code-eval` | warning | Tainted input reaches `eval` / `exec` / `compile`. |
 | `MCP-broad-filesystem` | warning | `--allow-read` / `--allow-write` at a root-level path (`/`, `~`, `C:\`, `C:/`) or with no path. |
 | `SKL-shell-execution` | warning | Skill body invokes a shell with interpolated input (f-string / concatenation). |
