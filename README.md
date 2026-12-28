@@ -66,7 +66,7 @@ uv run mcpsec scan . --online
 | `--rules IDS` | Comma-separated rule IDs to run; all others are disabled. |
 | `--exclude-rule IDS` | Comma-separated rule IDs to disable. |
 | `--exclude GLOB` | Skip paths matching `GLOB` (relative to the scan root, matches parent directories too; repeatable). |
-| `--online` | Enable network-backed rules (`DEP-known-vulnerability`, `DEP-outdated`, `DEP-unknown`, `MCP-unreachable`). Only `http(s)` is fetched; private, loopback and link-local addresses are never probed. |
+| `--online` | Enable network-backed rules (`DEP-known-vulnerability`, `DEP-outdated`, `DEP-unknown`, `MCP-unreachable`). Only `http(s)` is fetched; private, loopback and link-local addresses are never probed. What could not be checked is a note; a scan loses at most 5 minutes on hosts that do not answer. |
 | `--fail-on error\|warning\|note` | Minimum severity that fails the scan (default `error`). |
 | `--semantic` | Enable semantic malicious-intent detection via the local embedding model (requires the `[semantic]` extra). |
 
@@ -155,13 +155,17 @@ A file that cannot be read never gives 0 or 1, whatever the findings: breaking t
 | `SKL-obfuscated-command` | warning | Shell command decodes a `base64` payload (`base64 -d` / `--decode`). |
 | `SKL-sql-concatenation` | error | SQL built by string concatenation/interpolation; parameterized `?` queries do not trigger. |
 | `DEP-unpinned` | warning | A direct dependency whose version spec is unpinned (`*`, `latest`, `^`, `~`, empty). A note when a lock file fixes it, unless the package is meant for `npx` or `uvx`. |
-| `DEP-known-vulnerability` | error | Declared version has a known vulnerability in OSV.dev (`--online`). |
+| `DEP-known-vulnerability` | error | Declared version has a known vulnerability in OSV.dev (`--online`). One alert per flaw, with all its numbers (GHSA, CVE, PYSEC). |
 | `DEP-outdated` | warning | Declared version is behind the latest published one (`--online`). |
 | `DEP-unknown` | warning | Name closely resembles a popular package, a typosquat signal (`--online`). |
 | `SKL-semantic-malicious` | warning | Skill prose is semantically similar to a known-malicious reference (opt-in via `--semantic`). |
 
 `FLOW-*` findings in test code are notes, except inside an MCP tool handler
 ([ADR-0012](docs/adr/0012-fewer-false-alarms.md)).
+
+URLs are shown without user information, parameter values and fragment
+(`https://host/mcp?api_key=***`), so a report does not repeat a secret written in one. A secret in
+the path of a URL is not recognized.
 
 ## LLM triage (optional)
 

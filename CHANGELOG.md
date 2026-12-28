@@ -20,6 +20,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — versioning:
 - `--online`: any HTTP status now means the endpoint is reachable. A 401 or a 500 used to be
   reported as `MCP-unreachable-diagnostic`.
 - `--online`: a registry record without a version gives a note instead of nothing.
+- `DEP-known-vulnerability`: one alert per flaw. OSV.dev records linked by their aliases are grouped;
+  the alert carries the GHSA number when there is one and lists the others, CVE included.
+- `--online`: a registry that gives no usable answer is reported in one note, with the number of
+  dependencies that were not checked, instead of one note per dependency.
 
 ### Fixed
 - An unexpected exception exits with code 2, not 1 ("findings present").
@@ -42,6 +46,10 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — versioning:
   instead of timing out.
 - `--online`: each URL has a total time limit (30 s, after at most 10 s of name resolution),
   and the probe tries at most 4 addresses per host.
+- `--online`: a network that drops packets no longer holds the scan for hours. A host that fails
+  twice in a row is not contacted again, and a scan loses at most 5 minutes on failed requests.
+  A registry that answers is still read to the end.
+- `--online`: a vulnerability list that never ends stops after 20 pages and gives a note.
 
 ### Security
 - `--online`: the reachability probe used to check only the address of the URL found in the
@@ -50,6 +58,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — versioning:
   TLS certificates are still verified against the hostname.
 - `--online`: the probe also refuses site-local and multicast addresses, and IPv6 addresses
   that embed a non-public IPv4 (NAT64, IPv4-compatible, IPv4-translated, ISATAP).
+- A password, a token or a key written in a URL of a scanned file is no longer copied into the
+  report, the error output, or what `triage` sends to the model and to Langfuse. URLs are shown
+  without user information, parameter values and fragment. Fingerprints do not change.
+- `--online`: the address of a dependency (`pkg @ https://...`) is never sent to a registry as a
+  version.
 
 ## [0.2.0] - 2026-11-09
 ### Added
