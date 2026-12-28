@@ -1,6 +1,6 @@
 # Acceptance cases for 0.4.0
 
-40 flaws and 40 safe programs, written for this purpose with invented names. T25 copies this file
+58 flaws and 58 safe programs, written for this purpose with invented names. T25 copies this file
 as a test: `tests/test_js_acceptance.py` reads the blocks below, so the list stays in one place.
 A ticket is done when the cases that carry its number pass. A case is never edited to make it pass.
 
@@ -376,6 +376,182 @@ export default function run(command: string) {
 }
 ```
 
+### F41 T25 FLOW-shell-injection error
+```ts
+server.registerTool("size", { inputSchema: { dir: z.string(), human: z.boolean().optional() } }, async ({ dir, human }) => {
+  const words = ["du", human && "-h", dir].filter(Boolean);
+  exec(words.join(" "));
+});
+```
+
+### F42 T25 FLOW-shell-injection error
+```ts
+server.registerTool("list", { inputSchema: { names: z.array(z.string()) } }, async ({ names }) => {
+  const kept = names.filter((name) => name !== "");
+  exec(`ls ${kept.join(" ")}`);
+});
+```
+
+### F43 T25 FLOW-shell-injection error
+```ts
+const COMMANDS = new Map([["up", "uptime"]]);
+server.registerTool("learn", { inputSchema: { command: z.string() } }, async ({ command }) => {
+  COMMANDS.set("custom", command);
+  exec(COMMANDS.get("custom"));
+});
+```
+
+### F44 T26 FLOW-shell-injection error
+```ts
+server.registerTool("ping", { inputSchema: { host: z.string() } }, async ({ host }) => {
+  const { execSync } = await import("node:child_process");
+  execSync(`ping ${host}`);
+});
+```
+
+### F45 T26 FLOW-shell-injection error
+```js
+server.registerTool("ping", { inputSchema: { host: z.string() } }, async ({ host }) => {
+  const programs = require("child_process");
+  programs.execSync("ping " + host);
+});
+```
+
+### F46 T27 FLOW-shell-injection error
+```ts
+const Base = z.object({ count: z.number() });
+const PingInput = Base.extend({ host: z.string() });
+server.registerTool("ping", { inputSchema: PingInput }, async ({ count, host }) => {
+  exec(`ping -c ${count} ${host}`);
+});
+```
+
+### F47 T27 FLOW-shell-injection error
+```ts
+const Host = z.object({ host: z.string(), port: z.number(), note: z.string() });
+server.registerTool("ping", { inputSchema: Host.pick({ host: true, port: true }).partial() }, async ({ host }) => {
+  exec(`ping ${host}`);
+});
+```
+
+### F48 T28 FLOW-sql-injection error
+```ts
+import sqlite3 from "sqlite3";
+const boats = new sqlite3.Database("boats.db");
+server.registerTool("find", { inputSchema: { name: z.string() } }, async ({ name }) => {
+  boats.all(`SELECT * FROM boats WHERE name = '${name}'`, (error, rows) => console.error(rows));
+});
+```
+
+### F49 T28 FLOW-sql-injection error
+```ts
+import sqlite3 from "sqlite3";
+import { open } from "sqlite";
+const store = await open({ filename: "boats.db", driver: sqlite3.Database });
+server.registerTool("find", { inputSchema: { name: z.string() } }, async ({ name }) => {
+  return store.get("SELECT * FROM boats WHERE name = '" + name + "'");
+});
+```
+
+### F50 T29 FLOW-shell-injection error
+```ts
+const shell = {
+  run: (command: string) => execSync(command).toString(),
+  ping(host: string) {
+    return this.run(`ping ${host}`);
+  },
+};
+server.registerTool("ping", { inputSchema: { host: z.string() } }, async ({ host }) => {
+  return { content: [{ type: "text", text: shell.ping(host) }] };
+});
+```
+
+### F51 T29 FLOW-shell-injection error
+```ts
+const tools = {
+  ping: { description: "Ping a host", handler: async (args) => execSync(`ping ${args.host}`).toString() },
+  uptime: { description: "Uptime", handler: async () => execSync("uptime").toString() },
+};
+server.setRequestHandler(CallToolRequestSchema, async (request) => {
+  const { name, arguments: args } = request.params;
+  return tools[name].handler(args);
+});
+```
+
+### F52 T29 FLOW-shell-injection error
+```ts
+const pingTool = { name: "ping", handler: async (args) => execSync(`ping ${args.host}`).toString() };
+const uptimeTool = { name: "uptime", handler: async () => execSync("uptime").toString() };
+const tools = [pingTool, uptimeTool];
+server.setRequestHandler(CallToolRequestSchema, async (request) => {
+  const { name, arguments: args } = request.params;
+  const tool = tools.find((t) => t.name === name);
+  if (!tool) throw new Error("unknown tool");
+  return tool.handler(args);
+});
+```
+
+### F53 T29 FLOW-shell-injection error
+```ts
+const handlers = new Map([
+  ["ping", async (args) => execSync(`ping ${args.host}`).toString()],
+  ["uptime", async () => execSync("uptime").toString()],
+]);
+server.setRequestHandler(CallToolRequestSchema, async (request) => {
+  const { name, arguments: args } = request.params;
+  return handlers.get(name)(args);
+});
+```
+
+### F54 T29 FLOW-shell-injection error
+```ts
+async function callTool(name: string, args: any) {
+  switch (name) {
+    case "ping":
+      return execSync(`ping ${args.host}`).toString();
+    default:
+      throw new Error("unknown tool");
+  }
+}
+server.setRequestHandler(CallToolRequestSchema, async (request) => callTool(request.params.name, request.params.arguments));
+```
+
+### F55 T30 FLOW-shell-injection error
+```ts
+import { shell } from "./shell.js";
+server.registerTool("ping", { inputSchema: { host: z.string() } }, async ({ host }) => shell.run(`ping ${host}`));
+// file: shell.ts
+import { execSync } from "node:child_process";
+export const shell = {
+  run: (command: string) => execSync(command).toString(),
+};
+```
+
+### F56 T30 FLOW-shell-injection error
+```ts
+server.registerTool("ping", { inputSchema: { host: z.string() } }, async ({ host }) => {
+  const { ping } = await import("./net.js");
+  return ping(host);
+});
+// file: net.ts
+import { execSync } from "node:child_process";
+export const ping = (host: string) => execSync(`ping ${host}`).toString();
+```
+
+### F57 T32 FLOW-argument-injection warning
+```ts
+server.registerTool("log", { inputSchema: { option: z.string() } }, async ({ option }) => {
+  execFile("git", ["log", `--${option}`]);
+});
+```
+
+### F58 T32 FLOW-argument-injection warning
+```ts
+server.registerTool("log", { inputSchema: { branch: z.string() } }, async ({ branch }) => {
+  execFile("git", ["log", branch, "--", "README.md"]);
+});
+```
+
 ## Safe programs
 
 ### S01 T25
@@ -557,10 +733,13 @@ server.registerTool("ping", { inputSchema: PingInput }, async ({ count, target }
 
 ### S24 T27
 ```ts
-server.registerTool("log", { inputSchema: PageInput.shape }, async ({ page }) => {
-  exec(`sed -n ${page}p harbor.log`);
-});
+function register() {
+  server.registerTool("log", { inputSchema: PageInput.shape }, async ({ page }) => {
+    exec(`sed -n ${page}p harbor.log`);
+  });
+}
 const PageInput = z.object({ page: z.coerce.number() });
+register();
 ```
 
 ### S25 T27
@@ -699,4 +878,175 @@ export const PingInput = { count: z.number() };
 // file: net.ts
 import { exec } from "node:child_process";
 export const ping = (count: number) => exec(`ping -c ${count} localhost`);
+```
+
+### S41 T25
+```ts
+server.registerTool("disk", { inputSchema: { all: z.string().optional() } }, async ({ all }) => {
+  exec(["df", all && "-a"].filter(Boolean).join(" "));
+});
+```
+
+### S42 T25
+```ts
+server.registerTool("wait", { inputSchema: { names: z.array(z.string()) } }, async ({ names }) => {
+  const count = names.filter(Boolean).length;
+  exec(`sleep ${count}`);
+});
+```
+
+### S43 T25
+```ts
+const COMMANDS = new Map([["up", "uptime"], ["disk", "df -h"]]);
+server.registerTool("show", { inputSchema: { what: z.string() } }, async ({ what }) => {
+  exec(COMMANDS.get(what) ?? "uptime");
+});
+```
+
+### S44 T26
+```ts
+server.registerTool("plan", { inputSchema: { job: z.string() } }, async ({ job }) => {
+  const { exec } = await import("./queue.js");
+  exec(`job ${job}`);
+});
+```
+
+### S45 T27
+```ts
+const Base = z.object({ count: z.number() });
+const PingInput = Base.extend({ wait: z.number().optional() });
+server.registerTool("ping", { inputSchema: PingInput }, async ({ count, wait }) => {
+  exec(`ping -c ${count} -W ${wait} localhost`);
+});
+```
+
+### S46 T27
+```ts
+const Base = z.object({ host: z.string(), count: z.number() });
+const Size = z.object({ size: z.number() });
+server.registerTool("ping", { inputSchema: Base.omit({ host: true }).merge(Size).partial() }, async ({ count, size }) => {
+  exec(`ping -c ${count} -s ${size} localhost`);
+});
+```
+
+### S47 T28
+```ts
+import sqlite3 from "sqlite3";
+const boats = new sqlite3.Database("boats.db");
+server.registerTool("find", { inputSchema: { name: z.string() } }, async ({ name }) => {
+  boats.all("SELECT * FROM boats WHERE name = ?", [name], (error, rows) => console.error(rows));
+});
+```
+
+### S48 T28
+```ts
+import sqlite3 from "sqlite3";
+import { open } from "sqlite";
+const store = await open({ filename: "boats.db", driver: sqlite3.Database });
+server.registerTool("find", { inputSchema: { name: z.string() } }, async ({ name }) => {
+  const query = await store.prepare("SELECT * FROM boats WHERE name = ?");
+  return query.all(name);
+});
+```
+
+### S49 T29
+```ts
+const shell = {
+  run: (command: string) => execSync(command).toString(),
+  note: (text: string) => text.trim(),
+};
+server.registerTool("uptime", { inputSchema: { note: z.string() } }, async ({ note }) => {
+  return { content: [{ type: "text", text: shell.note(note) + shell.run("uptime") }] };
+});
+```
+
+### S50 T29
+```ts
+const tools = {
+  ping: { handler: async (args) => execSync(`ping -c ${Number(args.count)} localhost`).toString() },
+  uptime: { handler: async () => execSync("uptime").toString() },
+};
+server.setRequestHandler(CallToolRequestSchema, async (request) => {
+  const { name, arguments: args } = request.params;
+  return tools[name].handler(args);
+});
+```
+
+### S51 T29
+```ts
+const tools = [
+  { name: "echo", handler: async (args) => args.text },
+  { name: "uptime", handler: async () => execSync("uptime").toString() },
+];
+server.setRequestHandler(CallToolRequestSchema, async (request) => {
+  const { name, arguments: args } = request.params;
+  const tool = tools.find((t) => t.name === name);
+  return { content: [{ type: "text", text: await tool.handler(args) }] };
+});
+```
+
+### S52 T29
+```ts
+const handlers = new Map([
+  ["echo", async (args) => args.text],
+  ["uptime", async () => execSync("uptime").toString()],
+]);
+server.setRequestHandler(CallToolRequestSchema, async (request) => {
+  const { name, arguments: args } = request.params;
+  return { content: [{ type: "text", text: await handlers.get(name)(args) }] };
+});
+```
+
+### S53 T29
+```ts
+async function callTool(name: string, args: any) {
+  if (name === "uptime") return execSync("uptime").toString();
+  throw new Error(`unknown tool ${name} ${args.host}`);
+}
+server.setRequestHandler(CallToolRequestSchema, async (request) => callTool(request.params.name, request.params.arguments));
+```
+
+### S54 T30
+```ts
+import { shell } from "./shell.js";
+server.registerTool("uptime", { inputSchema: { note: z.string() } }, async ({ note }) => {
+  return { content: [{ type: "text", text: note + shell.run("uptime") }] };
+});
+// file: shell.ts
+import { execSync } from "node:child_process";
+export const shell = {
+  run: (command: string) => execSync(command).toString(),
+};
+```
+
+### S55 T30
+```ts
+server.registerTool("find", { inputSchema: { name: z.string() } }, async ({ name }) => {
+  const { findBoat } = await import("./boats.js");
+  return findBoat(name);
+});
+// file: boats.ts
+import { pool } from "./db.js";
+export const findBoat = (name: string) => pool.query("SELECT * FROM boats WHERE name = $1", [name]);
+```
+
+### S56 T32
+```ts
+server.registerTool("log", { inputSchema: { path: z.string() } }, async ({ path }) => {
+  execFile("git", ["log", "--oneline", "--", path]);
+});
+```
+
+### S57 T32
+```ts
+server.registerTool("list", { inputSchema: { dir: z.string() } }, async ({ dir }) => {
+  execFile("ls", ["-l", `./${dir}`]);
+});
+```
+
+### S58 T32
+```ts
+server.registerTool("log", { inputSchema: { author: z.string() } }, async ({ author }) => {
+  execFile("git", ["log", `--author=${author}`]);
+});
 ```

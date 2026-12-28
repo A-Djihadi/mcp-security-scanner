@@ -46,7 +46,7 @@ install stays `pyyaml` only. Without the extra, JavaScript and TypeScript files 
 analyzed.
 
 [ADR-0014](adr/0014-javascript-and-typescript.md) chooses the packages and the way to read them.
-[tickets-0.4.md](tickets-0.4.md) splits the work into T25 to T31. Nothing is asked of the owner
+[tickets-0.4.md](tickets-0.4.md) splits the work into T25 to T32. Nothing is asked of the owner
 until the release of 0.4.0, which is approved like the others (question 4).
 
 ## 4. PyPI — account, name, trusted publishing (gates T24)

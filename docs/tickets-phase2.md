@@ -347,7 +347,7 @@ returns; sinks = shell (`os.system`, `subprocess.*`, `Popen`), code eval
 **Blocked by:** T22, done. **Owner decision:** given on 28 December 2026. `tree-sitter` may enter as
 an optional dependency.
 
-**Designed in** [ADR-0014](adr/0014-javascript-and-typescript.md). **Built by** T25 to T31, in
+**Designed in** [ADR-0014](adr/0014-javascript-and-typescript.md). **Built by** T25 to T32, in
 [tickets-0.4.md](tickets-0.4.md), which replace the criteria this ticket had. The cases are in
 [acceptance-0.4.md](acceptance-0.4.md).
 
@@ -387,7 +387,7 @@ and fail the job if the tag and `pyproject.toml` version disagree. See ADR-0010.
 2. **After T11:** T12 (providers).
 3. **After T14:** T15 (remote hygiene); **after T11+T12+T14:** T16 (reachability).
 4. **After T11+T12:** T17, T18, T19 (registry rules).
-5. **After T20 (owner-gated):** T21. **After T22:** T23, now T25 to T31 (`tickets-0.4.md`).
+5. **After T20 (owner-gated):** T21. **After T22:** T23, now T25 to T32 (`tickets-0.4.md`).
 6. **Last (owner-gated):** T24.
 
 Owner decisions that gate T21 and T24 are collected in

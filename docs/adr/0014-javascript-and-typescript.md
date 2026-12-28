@@ -76,15 +76,22 @@ handles; no new set of classes is created.
 
 | Way | New code | Changed in the engine | Risk for Python |
 |---|---:|---:|---|
-| **A. Lower to `ast`** (chosen) | about 1,000 lines | about 100 lines | low: the tables become a parameter |
-| B. A neutral form for both languages | about 1,300 lines | 1,836 lines: `walker`, `module`, `types`, `names` | high: all that 0.3.0 proved is rewritten |
+| **A. Lower to `ast`** (chosen) | about 1,300 lines | about 100 lines | low: the tables become a parameter |
+| B. A neutral form for both languages | about 1,600 lines | 1,836 lines: `walker`, `module`, `types`, `names` | high: all that 0.3.0 proved is rewritten |
 | C. A second engine beside the first | at least 1,270 lines, plus the reader | 0 | none, but each fix is written twice |
 
-A was tried. A prototype of 807 lines, kept out of this repository, was run with the 0.3.0 engine
-**unchanged**: only its tables of names were swapped. It finds 40 of the 40 flaws of the acceptance
-list and leaves 39 of the 40 safe programs alone. The same author wrote the list and the
-prototype, and corrected it after a first run at 38 and 30. This proves the way is open, not that
-the result is good. For B and C the numbers are the current size of the files concerned.
+A was tried twice, with a prototype kept out of this repository and the 0.3.0 engine: only its tables
+of names were swapped.
+
+| Prototype | Its own list | A second list, by someone else |
+|---|---|---|
+| First, 807 lines | 40 of 40 flaws, 39 of 40 safe programs | 33 of 40, 31 of 40 |
+| Second, 1,124 lines, with decision 5 | 58 of 58, 57 of 58 | not run: the list is hidden |
+
+The author of a list and of a prototype flatters himself, and the second column shows by how much. The
+misses gave decision 5. The safe program still reported is S38: the prototype does not read
+`Schema.parse`, which T29 asks for. The second prototype also needs the change of `argv.py` described
+in decision 6. For B and C the numbers are the current size of the files concerned.
 
 Option C is what the current work on interrupted blocks argues against: that fix changes over 100
 lines of the engine. With A, JavaScript gets it for free. The prototype gives the same result on
@@ -99,8 +106,8 @@ that branch.
   `switch` becomes a loop that runs once, so `break` and falling through to the next case are the
   engine's own exits, and no case is copied.
 - **Bounded work.** The budget is proportional to the lowered tree, as today.
-- **Python does not move.** The 421 cases of `test_taint.py` and `test_flow_engine.py` pass without
-  edit, and the alerts on a fixed set of Python repositories are the same before and after.
+- **Python does not move**, except for the three forms of decision 6. The 421 cases of
+  `test_taint.py` and `test_flow_engine.py` pass without edit.
 
 ### Interface
 
@@ -130,15 +137,19 @@ imported by name. But the dangerous call is elsewhere:
 | Two imports away | 9 |
 | Not linked by relative imports (build scripts, other packages, commands) | 151 |
 
-One repository holds about 200 of them, so the ratio is not a law. Still, a reader limited to one
-file would look at almost nothing.
+Most of these 270 linked calls are not dangerous: 220 have a fixed text. That leaves 50, in 6
+repositories, and 1 of the 50 is in the file that declares the tool. One repository holds 199 of the
+270, so the ratio is not a law. A separate text search gives the same picture: in the 47 repositories
+of the study that declare a tool, 33 files start a program and one of them also declares a tool. A
+reader limited to one file would look at almost nothing.
 
 The unit of analysis becomes a group: the files of a repository that declare a tool, and what they
 import by a relative path, at most two imports away. A re-export does not count as a step. A
 `javascript_program` target carries the group; rules stay pure functions of one target (ADR-0002).
 
 - Followed: `import { a as b }`, `import * as`, default imports, `export { a } from`, `export *`,
-  with `.js` written for `.ts`, and `index` files.
+  with `.js` written for `.ts`, and `index` files. `await import("./x.js")` and `require("./x")` with
+  the path written in full count as an import, wherever they are in the file.
 - Not followed: `@/lib/x` and other aliases, packages of the same monorepo, `import()` of a
   computed name.
 - Above 4 MB of linked text, imports are not followed for that repository and the report says so.
@@ -188,32 +199,138 @@ exist when the program runs.
 
 The second run on real code raised 8 errors, all false once read. They gave these rules:
 
-- `get`, `all`, `run` and `each` are not dangers. They bind values to a prepared query. `Map.get`,
-  `Promise.all` and `RegExp.exec` carry the same names. The first run, which had them, gave over
-  300 errors.
+- `get`, `all`, `run` and `each` are not dangers by their name alone. On a prepared query they bind
+  values, and `Map.get` and `Promise.all` carry the same names. The first run, which had them
+  everywhere, gave over 300 errors. They count in two cases only, see "Databases" below.
 - `prepare` and `exec` count only on an object that is a database by its import or its name.
 - `ids.map(() => "?")` does not carry `ids`. A callback receives an element only if it reads it.
 - `query({ text, values })` is judged on `text`. An object built elsewhere is a warning.
 - `` sql`... ${x}` `` binds its values. Only the functions called `...Unsafe` and `raw` do not.
 
-After these rules, the prototype gives 2 errors and 3 warnings on the 73 repositories that have a
-candidate file. All 5 are false: a wrapper that receives `{ text, values }`, a loop over pairs of a
-fixed column and an input, and three calls to an `execute` that is not a database. **These sets hold no true flaw that we know of, so they cannot tell the
-precision of 0.4.0.** The last ticket measures it on repositories nobody has looked at.
+After these rules and those of decision 5, the prototype gives 1 error and 4 warnings on the 73
+repositories that have a candidate file. All 5 are false: a loop over pairs of a fixed column and an
+input, and four calls to an `execute` that is not a database. **These sets hold no true flaw that we
+know of, so they cannot tell the precision of 0.4.0.** The last ticket measures it on repositories nobody has looked at.
+
+**Databases.** The `Catalog` of JavaScript holds this list. An object is a database when it is made by
+one of these packages (`new Database()`, `await open()`, `createClient()`, `postgres()`), when it is
+imported from a file that exports such an object, or when its name says so, as in Python (`db`,
+`conn`, `pool`).
+
+| Packages | Text is the first argument of |
+|---|---|
+| `pg`, `mysql`, `mysql2`, `mysql2/promise`, `mariadb`, `mssql`, `oracledb`, `postgres`, `@neondatabase/serverless`, `@libsql/client`, `snowflake-sdk` | `query`, `execute`, `unsafe` |
+| `better-sqlite3`, `node:sqlite` | `prepare`, `exec` |
+| `sqlite3`, `sqlite` | `prepare`, `exec`, `run`, `get`, `all`, `each` |
+| `bun:sqlite` | `prepare`, `query`, `run` |
+| `@duckdb/node-api` | `prepare`, `run`, `stream`, and the names that start with `runAndRead` or `streamAndRead` |
+| `knex`, `sequelize`, `typeorm`, `@prisma/client`, `drizzle-orm`, `kysely` | `raw`, `query`, `$queryRawUnsafe`, `$executeRawUnsafe` |
+
+The names of a method are one set for all packages: a method that a package does not have is never
+called. The exception is `run`, `get`, `all` and `each`:
+
+- On an object made by `sqlite3`, `sqlite`, `bun:sqlite` or `@duckdb/node-api`, any input in the first
+  argument is an error. The documentation of `sqlite3` gives `run(sql [, param, ...])`, and the same for
+  `get`, `all` and `each` ([API](https://github.com/TryGhost/node-sqlite3/wiki/API)). `sqlite` "has the
+  same API as the original `sqlite3` library" ([README](https://github.com/kriasoft/node-sqlite#usage)).
+  See also [Bun](https://bun.com/docs/runtime/sqlite) and
+  [DuckDB](https://github.com/duckdb/duckdb-node-neo/blob/main/api/pkgs/%40duckdb/node-api/README.md).
+- On an object that is a database by its name only, the text must also read as SQL. ``db.get(`boat:${id}`)``
+  is a key, not a query.
+- On what `prepare` returns, never. `sqlite3.verbose()` is `sqlite3`.
+
+The documentation was read for the four middle rows. The first and the last row were not checked for this
+document: T28 cites the page of each package, or removes it.
 
 **Protections.** `Number`, `parseInt`, `parseFloat`, `Boolean`, `.length`, comparisons and
 arithmetic other than `+`. `JSON.stringify` and `encodeURIComponent` protect from nothing here.
 
+## Decision 5: what a name stands for
+
+The second list showed one gap under several faces: the plan followed values, but not the functions,
+the schemas and the fixed texts kept in an object, a list or a `Map`. One mechanism answers them all.
+The reader has a function `literals(expression)` that gives the literals an expression may stand for. It
+follows a name assigned once, a property, `o[k]`, `??`, `||`, a ternary, a spread and an import. When
+the key is not a literal, the answer is every element. Nothing found means "not known".
+
+Frequencies are text searches in the 50 cloned repositories that declare a tool in JavaScript or
+TypeScript. They count repositories, not flaws.
+
+| Form | Found in | Rule in 0.4.0 | Ticket |
+|---|---:|---|---|
+| `xs.filter(f)` | 30, joined after in 22 | The result holds the elements of `xs`, `filter(Boolean)` included. Only `filter(Number)` closes it: what stays reads as a number. The shape of an argument list is kept. Same for `find`, `slice`, `sort`, `flat`, `concat`, `reverse`. `some`, `every` and `.length` give no text. `reduce` carries the elements and the first value | T25 |
+| `a && b` | not counted | It is worth `b`. When it is worth `a`, `a` is empty | T25 |
+| `new Map([[k, v]])` | 5 | A table: `get` gives the values, never the key. `set` adds its second argument | T25 |
+| `const { exec } = await import("child_process")`, or `require`, inside a function | 14 for `import()`, 1 of them for `child_process` | Same as an import at the top, for the block that holds it | T26 |
+| `Base.extend(o)`, `safeExtend`, `merge`, `pick`, `omit`, `partial`, `required`, `{ ...P.shape }` | 8 for `extend`, 4 for the others | The fields are computed. In `extend` and `merge` the right side wins. If one part is not found, **every** field is open, since that part may replace any of them | T27 |
+| `sh.run(x)` where `sh` is an object of functions, exported or not | 6 | The call goes to that member and to no other. `this.other()` inside the object too | T29, T30 |
+| The tool found by its name | 13 use `tools/call` | see below | T29 |
+
+**The tool found by its name.** We read what the handlers of the 13 repositories do with the name. In 8,
+the handler sends the name and the arguments to a remote server. No tool runs there, and there is nothing
+to find. In 4, a `switch` or an `if` chooses, in the handler or in a function it calls. In 1, a list and
+`find`. 0.4.0 reads:
+
+- `switch` and `if`, also in a function that receives the name;
+- `T[name](args)` and `T[name].handler(args)`, for any name of the property;
+- `T.find((t) => t.name === name).handler(args)`;
+- `T.get(name)(args)` and `T.get(name).handler(args)`, for a `Map` made of pairs, of
+  `Object.entries(o)` or of `xs.map((t) => [t.name, t])`.
+
+The call reaches every function the table holds under that property. The arguments are evaluated once, in
+hidden variables.
+
+**A registration comes first.** An object of the scanned code may have its own `registerTool`, to
+collect the tools before the SDK gets them. If the call is followed into that function, the tool is
+lost: a first try lost 25 of 564 in the study. A call named `registerTool` or `tool` with a name and a
+handler is a registration, whatever the object is.
+
+After these rules, the study still gives 564 registrations and 561 handlers reached, in 35 s, with a peak
+of 323 MB.
+
+## Decision 6: an argument that cannot be read as an option
+
+`FLOW-argument-injection` says "the program may read it as an option". Today it also says so when the
+usual fix is in place, in Python as in JavaScript. The rule changes for both, in `argv.py`. In these three
+cases, and only these, an argument that holds input gives no warning:
+
+1. The element is written with a literal start that is not a dash: `` `./${x}` ``, `f"origin/{x}"`,
+   `"./" + x`.
+2. Its literal start is a dash and holds `=`: `` `--name=${x}` ``. The option is chosen by the program,
+   the input is only its value.
+3. A literal `"--"` comes before it in the same list, and the program is a literal that is not on this list
+   of programs for which `"--"` protects from nothing: `find`, `echo`, `npm`, `npx`, `pnpm`, `yarn`, `bun`, `bunx`, `uvx`,
+   `cargo`, `docker`, `podman`, `kubectl`. `npm run x -- args` hands the options to the script
+   ([npm](https://docs.npmjs.com/cli/v11/commands/npm-run)), `cargo run --` to the program
+   ([Cargo](https://doc.rust-lang.org/cargo/commands/cargo-run.html)). GNU `find . -- -maxdepth 0`
+   answers `unknown predicate`: it still reads what follows as an expression.
+
+What is not enough, and keeps the warning:
+
+- a start such as `-n` or `--`, which leaves the choice of the option to the input;
+- the option written before, `["-n", x]`: we do not know whether that option takes a value;
+- a `"--"` after the input, in a condition, or in a list whose content is not known;
+- a program that is not written in the code;
+- a start given by another variable: `const a = "./" + x`, then `[a]`.
+
+Errors do not move. `` ["sh", `./${x}`] `` still runs a script chosen by the input, and `["ssh", "--", x]`
+is still judged as today. A program outside the list that ignores `--` will be missed. We accept it: the
+finding is a warning, and most programs follow the convention.
+
+Tried on the 0.3.0 engine: its 421 tests pass, and 8,672 real Python files that mention MCP give the same
+17 alerts before and after, 5 of them for this rule.
+
 ## What makes 0.4.0 a success
 
-1. The 40 flaws and the 40 safe programs of [acceptance-0.4.md](../acceptance-0.4.md) pass, and a second list, written by someone
+1. The 58 flaws and the 58 safe programs of [acceptance-0.4.md](../acceptance-0.4.md) pass, and a second list, written by someone
    else and unseen by the implementer, gives at least 36 of 40 on each side.
 2. At least 80 % of the errors are justified on a fresh sample (ticket T31), the reading of every
    error being written down. With fewer than 20 errors, we publish the count, not a percentage.
 3. Time on the study, one process, on the machine of these measures (8 AMD EPYC cores): at most
    60 s for the 58 repositories that have a candidate file, at most 20 s for the slowest, at most 500 MB.
-   The prototype takes 42 s, 18 s and 246 MB.
-4. No change in the alerts on Python, and no slowdown above 5 %.
+   The second prototype takes 35 s, 16 s and 323 MB.
+4. On Python, `FLOW-argument-injection` disappears in the three cases of decision 6. No other alert
+   appears, disappears or changes level, and no slowdown above 5 %.
 5. A scan without the extra gives the same alerts as 0.3.0.
 
 ## What 0.4.0 will not see
@@ -222,14 +339,21 @@ arithmetic other than `+`. `JSON.stringify` and `encodeURIComponent` protect fro
   of the monorepo.
 - A tool declared by another framework, by `addTool`, by a loop over a list built elsewhere, or by a
   class with decorators. The report counts the tools it recognized, so the gap shows.
+- A table of tools filled piece by piece (`handlers.set("ping", f)`, `T.ping = f`), made by a function
+  (`defineTool({...})`), or kept in a field of a class.
+- A handler that sends the call to another server: what runs there is not in the code. The report counts
+  it as one tool.
+- A module loaded with `import(...).then(...)`, or whose name is computed.
 - MCP resources and prompts.
 - `execa`, `zx`, `shelljs`, `cross-spawn`, `Bun.$`, `vm`, `fork`, and files or addresses chosen by
   the caller (path traversal, SSRF): there is no rule for these, in Python either.
+- An option injected into a program that ignores `--` and is not in our list.
 - A value kept in an object shared by two functions, changed inside a callback, or sent by an event.
 - Vue and Svelte files, and generated code.
 
-And it will be wrong on: a check against a list of allowed values, a string with a strict `regex`,
-SQL pieces assembled by a helper or in a loop over pairs, and tools made to run the SQL or the command they are given.
+And it will be wrong on: a check against a list of allowed values, a string with a strict `regex`, a
+schema chosen in a table with the tool (`tool.schema.parse(args)`, all arguments stay open), a number
+computed by `reduce`, a safe prefix kept in a variable before the argument list, SQL pieces assembled by a helper or in a loop over pairs, and tools made to run the SQL or the command they are given.
 
 ## Considered and rejected
 
