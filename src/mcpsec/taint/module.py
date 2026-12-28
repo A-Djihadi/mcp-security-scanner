@@ -8,6 +8,7 @@ never changes.
 from __future__ import annotations
 
 import ast
+import re
 from dataclasses import dataclass, field
 
 from .names import Names, last_name, names_a_request
@@ -18,6 +19,10 @@ FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 #: What registers an MCP tool handler, as a decorator or as a call, by last name.
 #: FastMCP validates arguments against the annotations of the first one only.
 _VALIDATED, _LOW_LEVEL = "tool", "call_tool"
+#: What registers a resource, as a decorator or as a call.
+_RESOURCE = "resource"
+_URI_KEYWORDS = frozenset({"uri", "uri_template"})
+_URI_PARAMS = re.compile(r"\{([^{}]*)\}")
 #: Keywords that carry the function given to ``add_tool`` or ``Tool.from_function``.
 _FUNCTION_KEYWORDS = frozenset({"fn", "func", "function"})
 
@@ -93,6 +98,9 @@ class Module:
         self.reads_params = any(self.is_request(node) for node in self._params)
         #: Tool handlers, with True when the framework validates their arguments.
         self.tools: dict[int, bool] = {}
+        #: Functions that serve a resource, with the parameters found in its address.
+        #: None: the address is not written there, any parameter may be in it.
+        self.resources: dict[int, frozenset[str] | None] = {}
         self._find_tools()
 
     # building ---------------------------------------------------------------
@@ -311,11 +319,27 @@ class Module:
             }
             if _LOW_LEVEL in names or _VALIDATED in names:
                 self.tools[function.index] = _LOW_LEVEL not in names
+            for dec in function.node.decorator_list:
+                if isinstance(dec, ast.Call) and last_name(dec.func) == _RESOURCE:
+                    self._add_resource(function.index, dec.args[:1], dec.keywords)
         for function in self.functions:
             for call in function.calls:
                 for expr, validated in _registered(call):
                     for index in self._functions_in(expr, function.index):
                         self.tools[index] = validated and self.tools.get(index, True)
+                for expr, uri, keywords in _registered_resource(call):
+                    for index in self._functions_in(expr, function.index):
+                        self._add_resource(index, uri, keywords)
+
+    def _add_resource(self, index: int, uri: list[ast.expr], keywords: list[ast.keyword]) -> None:
+        """Note a function whose resource has parameters: ``log://{name}``."""
+        given = [*uri, *(k.value for k in keywords if k.arg in _URI_KEYWORDS)]
+        address = given[0].value if given and isinstance(given[0], ast.Constant) else None
+        params = _params_of(address) if isinstance(address, str) else None
+        if params is None or not params <= set(self.functions[index].params):
+            self.resources[index] = None  # unknown, or given under another name
+        elif params:
+            self.resources[index] = params
 
     def _functions_in(self, expr: ast.expr, scope: int) -> set[int]:
         """Functions ``expr`` refers to, through variables, lists and loops."""
@@ -343,7 +367,7 @@ class Module:
         return found
 
     def free_params(self, function: Function) -> list[tuple[str, str | None]]:
-        """Parameters of a tool that may hold any text the caller sends.
+        """Parameters of a tool or a resource that may hold any text the caller sends.
 
         Each comes with the pydantic model of this file it is an instance of, if any:
         some fields of a model may not hold a text.
@@ -353,8 +377,11 @@ class Module:
         if function.owner is not None and not function.decorated_with("staticmethod"):
             named = named[1:]  # self
         named += [*args.kwonlyargs, *(arg for arg in (args.vararg, args.kwarg) if arg is not None)]
-        if not self.tools[function.index]:
+        if not self.tools.get(function.index, True):
             return [(arg.arg, None) for arg in named]
+        in_uri = self.resources.get(function.index)
+        if in_uri is not None and function.index not in self.tools:
+            named = [arg for arg in named if arg.arg in in_uri]
         return [
             (arg.arg, self.types.model(arg.annotation, function.parent))
             for arg in named
@@ -380,6 +407,32 @@ def _registered(call: ast.Call) -> list[tuple[ast.expr, bool]]:
         return []
     given = call.args[:1] + [k.value for k in call.keywords if k.arg in _FUNCTION_KEYWORDS]
     return [(expr, True) for expr in given]
+
+
+def _registered_resource(
+    call: ast.Call,
+) -> list[tuple[ast.expr, list[ast.expr], list[ast.keyword]]]:
+    """Function, address and options of ``resource(uri)(f)`` or ``from_function(f, uri)``."""
+    if isinstance(call.func, ast.Call):
+        inner = call.func
+        if last_name(inner.func) == _RESOURCE and call.args:
+            return [(call.args[0], inner.args[:1], inner.keywords)]
+        return []
+    if last_name(call.func) != "from_function" or not isinstance(call.func, ast.Attribute):
+        return []
+    if not (last_name(call.func.value) or "").endswith("ResourceTemplate"):
+        return []
+    given = call.args[:1] + [k.value for k in call.keywords if k.arg in _FUNCTION_KEYWORDS]
+    return [(expr, call.args[1:2], call.keywords) for expr in given]
+
+
+def _params_of(uri: str) -> frozenset[str]:
+    """Parameters of ``log://{name}``, ``{path*}``, ``{+path}`` or ``{?from,to}``."""
+    return frozenset(
+        re.sub(r"\*$|:\d+$", "", name.strip()).replace("-", "_")
+        for expression in _URI_PARAMS.findall(uri)
+        for name in expression.lstrip("+#./;?&").split(",")
+    )
 
 
 def _callback(call: ast.Call) -> ast.Call | None:

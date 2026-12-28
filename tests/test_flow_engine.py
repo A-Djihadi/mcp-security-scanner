@@ -890,3 +890,53 @@ def test_a_query_helper_of_a_database_is_an_error(source):
 )
 def test_a_helper_that_may_not_take_sql_is_silent(source):
     assert rules_of(source) == set()
+
+
+# --- Resources whose address has a parameter ---------------------------------------
+
+
+def resource(uri: str, params: str = "name: str", used: str = "name") -> str:
+    return f"@mcp.resource({uri})\ndef read({params}):\n    return subprocess.getoutput(f'tail {{{used}}}')"
+
+
+@cases(
+    ("one parameter", resource("'log://{name}'")),
+    ("named argument", resource("uri='log://{name}', mime_type='text/plain'")),
+    ("wildcard", resource("'log://{name*}'")),
+    ("operator", resource("'log://{+name}'")),
+    ("query", resource("'log://x{?lines,name}'", "lines: int = 1, name: str = ''")),
+    ("dash", resource("'log://{file-name}'", "file_name: str", "file_name")),
+    ("other name", resource("'log://{file}'", "name: Annotated[str, Field(alias='file')]")),
+    ("address in a variable", resource("URI")),
+    ("all the others", resource("'log://{name}'", "**kw", "kw")),
+    ("registered by a call", "def read(name):\n    os.system(name)\nmcp.resource('log://{name}')(read)"),
+    ("template", "def read(name):\n    os.system(name)\nResourceTemplate.from_function(read, 'log://{name}')"),
+    ("method", "class S:\n    @mcp.resource('log://{name}')\n    def read(self, name: str):\n        os.system(name)"),
+    ("helper", "def sh(c):\n    os.system(c)\n@mcp.resource('log://{name}')\ndef read(name: str):\n    sh(name)"),
+)
+def test_the_parameter_of_a_resource_is_input(source):
+    assert rules_of(source) == {SHELL}
+
+
+@cases(
+    ("no parameter", resource("'log://all'", "name: str = 'x'")),
+    ("validated type", resource("'log://{name}'", "name: int")),
+    ("not in the address", resource("'log://{lines}'", "lines: int, name: str = 'x'")),
+    ("context", resource("'log://{lines}'", "lines: int, name: Context")),
+)
+def test_a_resource_without_free_input_is_silent(source):
+    assert rules_of(source) == set()
+
+
+def test_a_resource_is_not_counted_as_a_tool():
+    assert count_tool_handlers(IMPORTS + resource("'log://{name}'") + tool("pass").replace("@", "\n@", 1)) == 1
+
+
+def test_a_resource_in_test_code_stays_an_error():
+    target = Target(
+        kind=TargetKind.PYTHON_SOURCE,
+        name="m.py",
+        location=SourceLocation(path="tests/m.py"),
+        payload={"source": IMPORTS + resource("'log://{name}'"), "is_test": True},
+    )
+    assert [f.level for f in RuleEngine(build_default_registry()).run([target])] == ["error"]

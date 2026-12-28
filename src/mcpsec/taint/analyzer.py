@@ -13,7 +13,9 @@ Taxonomy
    ``*.call_tool``, or registered by a call (``mcp.add_tool(f)``, ``mcp.tool()(f)``).
    A parameter whose type, checked by FastMCP, cannot hold a free text is not one
    (``types.py``).
-2. The ``.params`` of a request (``request.params["x"]``), ADR-0009.
+2. The parameters found in the address of an MCP resource (``log://{name}``), unless
+   their type is checked likewise.
+3. The ``.params`` of a request (``request.params["x"]``), ADR-0009.
 
 **Propagators** (``walker.py``): every expression passes on the taint of its parts,
 except booleans. Assignments and containers (``append``, ``d[k] = x``) keep it. A
@@ -58,7 +60,7 @@ _WORK_MINIMUM = 1_000_000
 #: No tool, no source of taint and no sink can be written without one of these words.
 #: Most files have none, and are not even indexed.
 _TOOL_WORD = re.compile(r"\b(?:tool|call_tool|add_tool|from_function|FastMCP)\b")
-_SOURCE_WORD = re.compile(_TOOL_WORD.pattern + r"|\.[\s\\]*params\b")
+_SOURCE_WORD = re.compile(_TOOL_WORD.pattern + r"|\bresource\b|\.[\s\\]*params\b")
 _SINK_WORD = re.compile(
     "subprocess|system|popen|exec|eval|compile|read_sql|sqlalchemy|sqlmodel|run_query|fetch"
 )
@@ -79,7 +81,7 @@ class TaintFinding:
     end_line: int
     end_column: int  # 1-based
     snippet: str | None
-    in_tool: bool = False  # in an MCP tool handler, or in a function it feeds
+    in_tool: bool = False  # in an MCP tool or resource handler, or in a function it feeds
     unsure: bool = False  # the sink itself is a guess
 
 
@@ -117,7 +119,7 @@ class Program:
             self._enqueue(function.index)
         self._drain()
         self._rank = [-rank for rank in self._rank]
-        for index in self.module.tools:
+        for index in self.module.tools | self.module.resources:
             for param, model in self.module.free_params(self.module.functions[index]):
                 self.feed(index, param, as_param(SOURCE._replace(model=model)))
         self._drain()
@@ -181,8 +183,8 @@ class Program:
             self._enqueue(index)
 
     def reached_from_tools(self) -> set[int]:
-        """Tool handlers, the functions inside them and the ones they feed."""
-        todo, reached = list(self.module.tools), set()
+        """Tool and resource handlers, the functions inside them and the ones they feed."""
+        todo, reached = [*self.module.tools, *self.module.resources], set()
         while todo:
             index = todo.pop()
             if index not in reached:
@@ -228,7 +230,7 @@ def _analyze(source: str) -> tuple[TaintFinding, ...]:
     except (SyntaxError, ValueError):
         return ()
     module = Module(tree)
-    if not module.tools and not module.reads_params:
+    if not (module.tools or module.resources or module.reads_params):
         return ()
     program = Program(module)
     program.run()
