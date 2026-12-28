@@ -399,3 +399,60 @@ def test_sarif_declares_the_installed_version(repo, capsys):
     declared = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["version"]
     _, run = _sarif(repo({}), capsys)
     assert run["tool"]["driver"]["version"] == metadata.version("mcp-skill-scanner") == declared
+
+
+@pytest.mark.parametrize("name", [{"name": ""}, {"name": None}, {}])
+def test_server_json_without_a_name_is_still_read(repo, capsys, name):
+    remote = {"type": "sse", "url": "http://plain.example/mcp"}
+    root = repo({"server.json": json.dumps({**name, "remotes": [remote]})})
+    code, out = _text(root, capsys)
+    assert code == 1
+    assert "MCP-insecure-transport" in out
+    assert 'server "(unnamed)"' in out
+
+
+def test_server_json_without_a_name_reads_its_packages(repo, capsys):
+    package = {"registryType": "npm", "identifier": "left", "version": "latest"}
+    _, out = _text(repo({"server.json": json.dumps({"name": "", "packages": [package]})}), capsys)
+    assert "DEP-unpinned" in out
+
+
+# --- One file must not stop the scan ---------------------------------------------
+
+
+def test_a_name_that_cannot_be_encoded_does_not_stop_the_scan(repo, capsys):
+    root = repo(
+        {
+            "a/package.json": '{"dependencies": {"\\ud800": "*"}}',
+            "mcp.json": '{"mcpServers": {"s": {"command": "bash"}}}',
+        }
+    )
+    code, out = _text(root, capsys)
+    assert code == 2
+    assert "MCP-shell-unrestricted" in out
+    assert "Could not be read: a/package.json" in out
+
+
+# --- Default format ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("terminal", "options", "is_sarif"),
+    [
+        (True, [], False),
+        (False, [], True),
+        (True, ["--format", "sarif"], True),
+        (False, ["--format", "text"], False),
+    ],
+)
+def test_text_is_the_default_on_a_terminal_only(repo, capsys, monkeypatch, terminal, options, is_sarif):
+    monkeypatch.setattr("sys.stdout.isatty", lambda: terminal)
+    cli.main(["scan", str(repo({"a.py": CLEAN_PY})), *options])
+    assert capsys.readouterr().out.startswith("{") == is_sarif
+
+
+def test_output_file_is_sarif_even_from_a_terminal(repo, tmp_path, monkeypatch):
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+    out = tmp_path / "report.sarif"
+    cli.main(["scan", str(repo({"a.py": CLEAN_PY})), "--output", str(out)])
+    assert json.loads(out.read_text(encoding="utf-8"))["version"] == "2.1.0"
