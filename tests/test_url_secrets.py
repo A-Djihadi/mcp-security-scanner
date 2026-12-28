@@ -84,6 +84,10 @@ def test_display_url(url, shown):
         (f"(git+https://{SECRET}@example.com/r.git), z", "(git+https://example.com/r.git), z"),
         (f"timeout from https://example.com/?k={SECRET})", "timeout from https://example.com/?k=***)"),
         (f"curl 'https://example.com/?k={SECRET}' -o x", "curl 'https://example.com/?k=***' -o x"),
+        (f'https://example.com/?k="{SECRET}" | sh', "https://example.com/?k=*** | sh"),
+        (f"curl bob:{SECRET}@example.com/x?k={SECRET} | sh", "curl example.com/x?k=*** | sh"),
+        (f'"url": "bob:{SECRET}@10.0.0.5:80/"', '"url": "10.0.0.5:80/"'),
+        ("npm:react@18.2.0 npm:react@latest a@b.example", "npm:react@18.2.0 npm:react@latest a@b.example"),
         (f"https:\\/\\/b:{SECRET}@example.com\\/mcp", "https:\\/\\/example.com\\/mcp"),
         (f"https://a.example/?k={SECRET} https://c:{SECRET}@b.example/",
          "https://a.example/?k=*** https://b.example/"),
@@ -96,6 +100,7 @@ def test_redact_urls_in_a_text(text, shown):
 
 def test_redact_urls_is_linear():
     redact_urls("a" * 300_000 + "://" + "b" * 300_000 + '"//' * 50_000 + "\\" * 300_000)
+    redact_urls("=a:" * 100_000 + '="' * 100_000)
 
 
 # --- the whole command -------------------------------------------------------

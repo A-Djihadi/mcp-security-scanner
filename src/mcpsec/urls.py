@@ -15,10 +15,14 @@ _BAD_PORT = re.compile(r":(?!\d*$)")
 _PARAMETER = re.compile(r"([^&;=]+)(=?)([^&;]*)")
 
 # In a text, a URL ends at the closing quote when a quote precedes it, else at the
-# first space or double quote. A quote or a slash may be escaped (raw JSON).
+# first space or double quote. A quote or a slash may be escaped (raw JSON). The
+# last form has no scheme (``curl bob:password@example.com``); ``npm:react@18`` is
+# not one.
 _IN_TEXT = re.compile(
     r'(?<=")[\w+.-]{0,30}(?::\\?/|(?:\\?/){2})(?:\\.|[^"\\\n])*(?=")'
-    r'|(?:\\?/){2}(?:\\[^\s]|[^\s"\\])*'
+    r'|(?:\\?/){2}(?:="[^"\n]*"|\\[^\s]|[^\s"\\])*'
+    r'|(?<![^\s"\'=(])(?P<bare>[^\s"\'=(/:@]{1,64}:[^\s"/]{1,256}@'
+    r'(?:localhost\b|\d+\.\d+\.\d+\.\d+|[A-Za-z][\w-]*\.[A-Za-z])[^\s"]*)'
 )
 _CLOSING = ")]},.;'>`"
 
@@ -57,6 +61,7 @@ def redact_urls(text: str) -> str:
         found = match.group()
         quoted = text[match.end() : match.end() + 1] == '"'
         url = found if quoted else found.rstrip(_CLOSING)
-        return display_url(url) + found[len(url) :]
+        shown = display_url("//" + url)[2:] if match["bare"] else display_url(url)
+        return shown + found[len(url) :]
 
     return _IN_TEXT.sub(show, text)
