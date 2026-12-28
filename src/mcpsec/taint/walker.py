@@ -64,6 +64,10 @@ _CONTENT = TAINT | SQL_TEXT
 #: for the whole object, so that hostile code cannot make a new object costly.
 _MAX_FIELDS = 100
 
+#: Times an outermost loop is read. Input that needs more turns to reach a sink, one
+#: variable further at each turn, is missed.
+_MAX_ROUNDS = 8
+
 #: Methods that add their arguments to the container they are called on.
 _ADDERS = frozenset(
     {"add", "append", "appendleft", "extend", "extendleft", "insert", "setdefault", "update"}
@@ -115,6 +119,8 @@ class Walker:
             function = self.module.functions[function.parent]
             self._outer.append(program.states[function.index].variables)
         self._loops: list[Exits] = []  # the open ones
+        self._turns: dict[int, Env] = {}  # what the turns of each loop left, joined
+        self._learned = False  # a loop left something new since the outermost one started
         self._in_finally = False
 
     def run(self) -> None:
@@ -252,11 +258,19 @@ class Walker:
         return not ends
 
     def _loop(self, stmt: ast.For | ast.AsyncFor | ast.While) -> None:
-        # Twice: what the end of the body leaves reaches its start. Once is enough
-        # inside a loop that is itself read twice.
-        rounds = 1 if self._loops else 2
+        # What a turn leaves reaches the start of the next one. The outermost loop is
+        # read again until its turns leave nothing new, twice at least. A loop inside
+        # it is read once each time and starts from what its own turns left the time
+        # before: levels do not multiply the work.
+        outermost = not self._loops
+        if outermost:
+            self._turns.clear()
         source = None if isinstance(stmt, ast.While) else self._eval(stmt.iter)
-        for _ in range(rounds):
+        for turn in range(_MAX_ROUNDS if outermost else 1):
+            if outermost:
+                self._learned = False
+            left_before = self._turns.setdefault(id(stmt), {})
+            self.env.merge([{}, left_before])
             if source is None:
                 self._eval(stmt.test)
             exits = Exits(self.env)
@@ -271,7 +285,20 @@ class Walker:
                 ends.append(changes)
             self._loops.pop()
             self.env.merge(ends)
+            for changes in ends:
+                self._remember(left_before, changes)
+            if turn and not self._learned:
+                break
         self._body(stmt.orelse)
+
+    def _remember(self, known: Env, changes: Env) -> None:
+        """Add ``changes`` to what the turns of a loop left."""
+        for name, value in changes.items():
+            old = known.get(name)
+            new = known[name] = value if old is None else join(old, value)
+            # The shape of a list may grow at every turn: it is not a reason to go on.
+            if old is None or new.mask != old.mask or new.model != old.model:
+                self._learned = True
 
     def _with(self, stmt: ast.With | ast.AsyncWith) -> bool:
         ignores = any(self._ignores_exceptions(item.context_expr) for item in stmt.items)

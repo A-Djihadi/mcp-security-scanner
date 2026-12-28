@@ -103,3 +103,40 @@ def test_many_fields_are_read_quickly(body):
     seconds, found = _seconds(on_args(lines))
     assert found == {SHELL}
     assert seconds < 5
+
+
+@cases(
+    ("for in a for", tool("for _ in range(3):\n    line = 'a'\n    for _ in range(3):\n        os.system(line)\n        line = name")),
+    ("while in a for", tool("for _ in range(3):\n    line = 'a'\n    while check(line):\n        os.system(line)\n        line = name")),
+    ("three levels", tool("for _ in range(3):\n    for _ in range(3):\n        line = 'a'\n        for _ in range(3):\n            os.system(line)\n            line = name")),
+    ("continue", tool("for _ in range(3):\n    line = 'a'\n    for _ in range(3):\n        os.system(line)\n        line = name\n        if check():\n            continue\n        line = 'b'")),
+    ("in a finally", tool("for _ in range(3):\n    line = 'a'\n    try:\n        check()\n    finally:\n        for _ in range(3):\n            os.system(line)\n            line = name")),
+    ("field", on_args("job = Args()\nfor _ in items:\n    job.name = 'a'\n    for _ in items:\n        os.system(job.name)\n        job.name = args.name", "")),
+    ("one step for each turn", tool("a = b = c = d = 'x'\nfor _ in range(9):\n    os.system(a)\n    a = b\n    b = c\n    c = d\n    d = name")),
+    ("one step for each inner turn", tool("for _ in range(9):\n    a = b = c = 'x'\n    for _ in range(9):\n        os.system(a)\n        a = b\n        b = c\n        c = name")),
+)
+def test_what_a_turn_of_a_loop_leaves_reaches_the_next_ones(source):
+    assert rules_of(source) == {SHELL}
+
+
+@cases(
+    ("fixed texts", tool("line = name\nfor _ in range(3):\n    line = 'a'\n    for _ in range(3):\n        os.system(line)\n        line = 'b'")),
+    ("set again before use", tool("for _ in range(3):\n    for _ in range(3):\n        line = 'a'\n        os.system(line)\n        line = name")),
+    ("quoted at each turn", tool("for _ in range(3):\n    line = 'a'\n    for _ in range(3):\n        os.system(line)\n        line = shlex.quote(name)")),
+    ("set after the inner loop", tool("for _ in range(3):\n    for _ in range(3):\n        line = name\n    line = 'a'\n    os.system(line)")),
+)
+def test_safe_loops_in_loops_are_silent(source):
+    assert rules_of(source) == set()
+
+
+def test_an_argument_list_grown_in_nested_loops_stays_a_warning():
+    body = "cmd = ['git', 'log']\nfor a in name:\n    for b in a:\n        cmd.append('-n')\n        cmd.append(b)\nsubprocess.run(cmd)"
+    assert rules_of(tool(body)) == {"FLOW-argument-injection"}
+
+
+def test_nested_loops_do_not_multiply_the_work():
+    lines = [f"{'    ' * i}for _ in range(3):\n{'    ' * i}    v{i} = v{i + 1}" for i in range(18)]
+    body = "\n".join(["v18 = 'x'", *lines, "    " * 18 + "os.system(v15)\n" + "    " * 18 + "v18 = name"])
+    seconds, found = _seconds(tool(body))
+    assert found == {SHELL}
+    assert seconds < 5
