@@ -111,9 +111,11 @@ def test_silent_registries_give_one_line_each(silent, clock, tmp_path):
     assert clock.waited <= LIMIT
     messages = {r["ruleId"]: r["message"]["text"] for r in results}
     assert len(results) == len(messages) == 2
-    assert "registry.npmjs.org" in messages["DEP-outdated"]
-    assert "api.osv.dev" in messages["DEP-known-vulnerability"]
-    assert all("200 dependencies" in text for text in messages.values())
+    text = "{} gave no usable answer for 200 dependencies, not fully checked for {} (data unavailable)"
+    assert messages == {
+        "DEP-outdated": text.format("registry.npmjs.org", "newer versions"),
+        "DEP-known-vulnerability": text.format("api.osv.dev", "known vulnerabilities"),
+    }
     names = results[0]["properties"]["dependencies"]
     assert len(names) == 200 and "package-7" in names
 
