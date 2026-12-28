@@ -16,8 +16,8 @@ criteria are tests to write FIRST (RED), then satisfy. Complexity scale:
 | #7 taint/flow analysis | T22, T23 |
 | #8 publish to PyPI | T24 |
 
-Foundational tickets (T11, T12) serve #4 and #5. Owner-gated tickets (T21, T23,
-T24) are blocked on decisions in `docs/phase2-owner-actions.md`.
+Foundational tickets (T11, T12) serve #4 and #5. Owner-gated tickets (T21, T24) are blocked on decisions in `docs/phase2-owner-actions.md`.
+T23 was decided on 28 December 2026.
 
 Dependency graph (Phase 1 T1–T10 is a prerequisite for all):
 
@@ -342,22 +342,14 @@ returns; sinks = shell (`os.system`, `subprocess.*`, `Popen`), code eval
 
 ---
 
-## T23 — Taint/flow: JS/TS via `tree-sitter` — L
+## T23 — Taint/flow: JS/TS via `tree-sitter` — split
 
-**Blocked by:** T22. **Owner-gated** — needs a new ADR for the `tree-sitter`
-native dependency (see `phase2-owner-actions.md`). Can be deferred or descoped.
+**Blocked by:** T22, done. **Owner decision:** given on 28 December 2026. `tree-sitter` may enter as
+an optional dependency.
 
-**What to build:** the JS/TS equivalent of T22 using `tree-sitter` + grammars.
-Taint model mirrors T22 (request-derived input → shell/SQL/eval sinks).
-
-**Acceptance criteria (tests first):**
-- [ ] A JS fixture where a handler's argument reaches `child_process.exec(...)`
-      triggers `FLOW-shell-injection` at the sink line.
-- [ ] A TS fixture with `query += userInput` into `db.execute(query)` triggers
-      `FLOW-sql-injection`; parameterized queries do not.
-- [ ] Deterministic, sorted, deduped findings; the new dependency is declared in
-      an ADR and an optional dependency group (base install unchanged).
-- [ ] A benign fixture yields nothing.
+**Designed in** [ADR-0014](adr/0014-javascript-and-typescript.md). **Built by** T25 to T31, in
+[tickets-0.4.md](tickets-0.4.md), which replace the criteria this ticket had. The cases are in
+[acceptance-0.4.md](acceptance-0.4.md).
 
 ---
 
@@ -395,9 +387,9 @@ and fail the job if the tag and `pyproject.toml` version disagree. See ADR-0010.
 2. **After T11:** T12 (providers).
 3. **After T14:** T15 (remote hygiene); **after T11+T12+T14:** T16 (reachability).
 4. **After T11+T12:** T17, T18, T19 (registry rules).
-5. **After T20 (owner-gated):** T21. **After T22 (owner-gated):** T23.
+5. **After T20 (owner-gated):** T21. **After T22:** T23, now T25 to T31 (`tickets-0.4.md`).
 6. **Last (owner-gated):** T24.
 
-Owner decisions that gate T21, T23, and T24 are collected in
+Owner decisions that gate T21 and T24 are collected in
 `docs/phase2-owner-actions.md` and must be resolved before those tickets start;
 everything else is unblocked now.

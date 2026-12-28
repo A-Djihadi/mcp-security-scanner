@@ -1,7 +1,8 @@
 # ADR-0009: Taint/flow analysis — Python-first via stdlib `ast`, no new dependency
 
 **Status:** accepted, amended by [ADR-0012](0012-fewer-false-alarms.md) (function returns, argument lists)
-and [ADR-0013](0013-flow-inside-a-file.md) (functions of one file, protections, validated types)
+and [ADR-0013](0013-flow-inside-a-file.md) (functions of one file, protections, validated types).
+[ADR-0014](0014-javascript-and-typescript.md) decides how JavaScript and TypeScript are read.
 
 ## Context
 

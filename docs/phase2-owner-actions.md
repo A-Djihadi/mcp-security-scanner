@@ -39,17 +39,15 @@ install stays PyYAML-only). The alternatives are a **remote embedding API** or a
 - If **remote**: name the vendor and confirm you'll provide the API key and
   budget; pricing, terms, and capabilities are **to verify** against the vendor.
 
-## 3. Taint analysis — language scope (gates T23; T22 unblocked now)
+## 3. Taint analysis: JavaScript and TypeScript (T23): decided
 
-**Question:** "Taint/flow analysis (#7) is scoped to **Python only** in phase 2,
-using the standard library `ast` (no new dependency). Extending to
-JavaScript/TypeScript requires adding `tree-sitter` + grammars — a native
-dependency needing its own ADR. Do we add `tree-sitter` for JS/TS now, defer it,
-or drop JS/TS entirely?"
+**Decision, 28 December 2026:** `tree-sitter` may enter as an **optional** dependency. The base
+install stays `pyyaml` only. Without the extra, JavaScript and TypeScript files stay listed as not
+analyzed.
 
-- **Pick one:** defer JS/TS (recommended — ship Python-only first) / add
-  `tree-sitter` now / drop JS/TS.
-- If **add now**: you're approving a new native dependency + a new ADR (T23).
+[ADR-0014](adr/0014-javascript-and-typescript.md) chooses the packages and the way to read them.
+[tickets-0.4.md](tickets-0.4.md) splits the work into T25 to T31. Nothing is asked of the owner
+until the release of 0.4.0, which is approved like the others (question 4).
 
 ## 4. PyPI — account, name, trusted publishing (gates T24)
 
@@ -83,9 +81,8 @@ and cacheability). No owner decision needed unless you have a preferred source.
 
 | Blocked on owner | Ticket(s) |
 |------------------|-----------|
-| Nothing | T11, T12, T13, T14, T15, T16, T17, T18, T19, T20, T22 |
+| Nothing | T11, T12, T13, T14, T15, T16, T17, T18, T19, T20, T22, T23 (as T25 to T31) |
 | #2 (model choice) | T21 |
-| #3 (tree-sitter) | T23 |
 | #4 (PyPI account/name/OIDC) | T24 |
 
 T16–T19 additionally require #1 (network-access approval) before any real
