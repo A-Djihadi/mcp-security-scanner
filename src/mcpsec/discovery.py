@@ -30,6 +30,8 @@ _SUPPORTED_NAMES = frozenset(
     }
 )
 
+_SUPPORTED_LOWER = frozenset(name.lower() for name in _SUPPORTED_NAMES)
+
 _PYTHON_SUFFIX = ".py"
 
 # Languages by file suffix, for code that is present but that no rule reads.
@@ -125,7 +127,9 @@ def discover(root: Path, exclude: tuple[str, ...] = ()) -> Discovery:
             if supported and not in_build:
                 result.inputs.append(rel)
                 continue
-            group = name if name in _SUPPORTED_NAMES else _language(name)
+            # ``skill.md``: loaded as SKILL.md on file systems that ignore case.
+            is_manifest = name.lower() in _SUPPORTED_LOWER
+            group = name if is_manifest else _language(name)
             if group is not None:
                 result.not_analyzed.setdefault(group, []).append(rel)
 

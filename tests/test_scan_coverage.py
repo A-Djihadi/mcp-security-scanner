@@ -89,6 +89,13 @@ def test_python_in_a_build_directory_is_announced(repo, capsys):
     assert "Not analyzed: Python 1 (build/server.py)" in out
 
 
+@pytest.mark.parametrize("name", ["skill.md", "Server.json", "app.PY"])
+def test_supported_name_in_another_case_is_announced(repo, capsys, name):
+    _, out = _text(repo({"a.py": CLEAN_PY, name: "x"}), capsys)
+    assert "No findings" not in out
+    assert f"1 ({name})" in out
+
+
 def test_no_findings_is_said_only_when_everything_was_read(repo, capsys):
     code, out = _text(repo({"a.py": CLEAN_PY}), capsys)
     assert code == 0

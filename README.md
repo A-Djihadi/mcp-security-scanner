@@ -112,6 +112,7 @@ printed only when everything was read. In SARIF, see `runs[0].properties.mcpsec.
 | `smithery.yaml` | `MCP-*`, when the start command is literal |
 | `SKILL.md` | `SKL-*` |
 | `package.json`, `requirements.txt`, `pyproject.toml` | `DEP-*` |
+| The same names in another case (`skill.md`) | none: listed as not analyzed |
 | `node_modules`, virtual environments, caches, `.git` | skipped, not listed |
 | `dist`, `build` | skipped, code and manifests listed as not analyzed |
 
