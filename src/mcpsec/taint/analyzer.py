@@ -11,7 +11,8 @@ Taxonomy
 
 1. The parameters of an MCP tool handler: a function decorated with ``*.tool`` or
    ``*.call_tool``, or registered by a call (``mcp.add_tool(f)``, ``mcp.tool()(f)``).
-   A parameter that FastMCP validates as a number or a listed value is not one.
+   A parameter whose type, checked by FastMCP, cannot hold a free text is not one
+   (``types.py``).
 2. The ``.params`` of a request (``request.params["x"]``), ADR-0009.
 
 **Propagators** (``walker.py``): every expression passes on the taint of its parts,
@@ -46,7 +47,8 @@ from functools import lru_cache
 
 from .module import Function, Module
 from .values import CLEAN, SOURCE, Value, as_param, join
-from .walker import Env, Hit, Walker
+from .variables import Env
+from .walker import Hit, Walker
 
 #: Work allowed per file, in visited nodes. Real files stay far below it.
 _WORK_PER_NODE = 40
@@ -116,8 +118,8 @@ class Program:
         self._drain()
         self._rank = [-rank for rank in self._rank]
         for index in self.module.tools:
-            for param in self.module.free_params(self.module.functions[index]):
-                self.feed(index, param, as_param(SOURCE))
+            for param, model in self.module.free_params(self.module.functions[index]):
+                self.feed(index, param, as_param(SOURCE._replace(model=model)))
         self._drain()
 
     def _callees_first(self) -> list[int]:
@@ -166,7 +168,7 @@ class Program:
             state.returns = returns
             for caller in state.callers:
                 self._enqueue(caller)
-        if function.children and _learn(state.variables, walker.env):
+        if function.children and _learn(state.variables, walker.env.now):
             inner = list(function.children)
             while inner:
                 index = inner.pop()

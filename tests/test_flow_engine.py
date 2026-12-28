@@ -121,6 +121,58 @@ def test_list_growing_through_recursion_ends():
     assert seconds < 5
 
 
+def _many(line: str, count: int = 6000) -> str:
+    return "\n".join(line.format(i=i) for i in range(count)) + "\n"
+
+
+@cases(
+    ("if", _many("v{i} = name") + _many("if v{i}: v{i} = 1")),
+    ("try", _many("try: v{i} = name\nexcept ValueError: pass")),
+    ("one try", "try:\n    pass\n" + _many("except E{i}: v{i} = name")),
+    ("match", _many("v{i} = name") + "match name:\n" + _many("    case 'c{i}': v{i} = 1")),
+    ("loop", _many("v{i} = name") + _many("for w in name: v{i} = w")),
+    ("break", "for w in name:\n" + _many("    v{i} = w\n    if w: break")),
+    ("class", _many("v{i} = name") + _many("class C{i}: v{i} = 1")),
+)
+def test_a_branch_costs_what_it_changes(source):
+    seconds, found = _seconds(tool(source + "os.system(name)"))
+    assert found == {SHELL}
+    assert seconds < 8
+
+
+@cases(
+    ("one branch protects", "if flag:\n    name = int(name)"),
+    ("one branch taints", "cmd = 'ls'\nif flag:\n    cmd = name\nname = cmd"),
+    ("only one path sets it", "if flag:\n    cmd = name\nname = cmd"),
+    ("stopped before the protection", "try:\n    name = int(name)\nexcept ValueError:\n    pass"),
+    ("tainted before the exception", "a = 1\ntry:\n    a = name\n    a = a + 1 / 0\nexcept E:\n    name = a"),
+    ("else of a try", "a = 1\ntry:\n    pass\nexcept E:\n    pass\nelse:\n    a = name\nname = a"),
+    ("break before the protection", "for i in y:\n    if i:\n        break\n    name = int(name)"),
+    ("taint kept by a break", "a = 1\nfor i in y:\n    if i:\n        a = name\n        break\n    a = 1\nname = a"),
+    ("taint kept by a nested break", "a = 1\nwhile y:\n    try:\n        if y:\n            a = name\n            continue\n    except E:\n        pass\n    a = 1\nname = a"),
+    ("taint kept by the first of two breaks", "a = 1\nfor i in y:\n    if i:\n        a = name\n        break\n    if y:\n        break\nname = a"),
+    ("taint kept by an outer continue", "a = 1\nfor i in y:\n    a = name\n    for j in y:\n        break\n    if i:\n        continue\n    a = 1\nname = a"),
+    ("second turn", "a = b = 1\nfor i in y:\n    b = a\n    a = name\nname = b"),
+    ("no case matches", "match y:\n    case 1:\n        name = int(name)"),
+    ("a class body hides nothing", "class C:\n    name = 1"),
+    ("a comprehension hides nothing", "if y:\n    [name for name in range(3)]"),
+)
+def test_a_value_tainted_on_one_path_stays_tainted(source):
+    assert rules_of(tool(source + "\nos.system(f'x {name}')")) == {SHELL}
+
+
+@cases(
+    ("both branches", "if flag:\n    name = int(name)\nelse:\n    name = 0"),
+    ("the other branch leaves", "if not flag:\n    return\nelse:\n    name = int(name)"),
+    ("try and handler", "try:\n    name = int(name)\nexcept ValueError:\n    name = 0"),
+    ("handler leaves", "try:\n    name = int(name)\nexcept ValueError:\n    raise"),
+    ("nested", "if flag:\n    if y:\n        name = 1\n    else:\n        name = 2\nelse:\n    name = 3"),
+    ("every case", "match y:\n    case 1:\n        name = 1\n    case _:\n        name = 2"),
+)
+def test_a_value_protected_on_every_path_is_clean(source):
+    assert rules_of(tool(source + "\nos.system(f'x {name}')")) == set()
+
+
 # --- The dangerous call sits inside a larger expression or statement ------------
 
 
@@ -486,6 +538,202 @@ def test_a_parameter_validated_by_the_framework_is_silent(annotation):
 )
 def test_a_parameter_that_may_be_text_fires(annotation):
     assert rules_of(tool("os.system(f'x {name}')", f"name: {annotation}")) == {SHELL}
+
+
+TYPES = """
+import datetime as dt
+import enum
+from datetime import date, datetime
+from decimal import Decimal
+from enum import Enum, StrEnum
+from ipaddress import IPv4Address, IPv6Address
+from pathlib import Path
+from uuid import UUID
+from pydantic import (
+    BaseModel, ConfigDict, EmailStr, HttpUrl, PositiveInt, conint, constr, field_validator,
+    model_validator,
+)
+from .shared import Base, check, days
+"""
+
+
+def types_rules(declared: str, params: str, used: str) -> set[str]:
+    return rules_of(TYPES + declared + "\n" + tool(f"os.system(f'x {{{used}}}')", params))
+
+
+@pytest.mark.parametrize(
+    "annotation",
+    [
+        "date", "datetime | None", "dt.time", "dt.timedelta", "UUID", "Decimal", "PositiveInt",
+        "conint(ge=1)", "Port", "IPv4Address", "dict[int, date]", "Optional[list[UUID]]",
+        "Annotated[Decimal, Field(gt=0)]", "'date'",
+    ],
+)
+def test_a_type_that_holds_no_text_is_silent(annotation):
+    assert types_rules("Port = conint(ge=1)", f"name: {annotation}", "name") == set()
+
+
+@pytest.mark.parametrize(
+    "annotation",
+    [
+        "HttpUrl", "EmailStr", "Path", "IPv6Address", "constr(max_length=3)", "Short", "Base",
+        "bytes", "date | str", "dict[str, int]", "list[HttpUrl]", "dt.tzinfo",
+    ],
+)
+def test_a_type_that_may_hold_a_text_fires(annotation):
+    assert types_rules("Short = constr(max_length=3)", f"name: {annotation}", "name") == {SHELL}
+
+
+@cases(
+    ("parameter called like its type", "from datetime import date\n@mcp.tool()\ndef t(date: date):\n    os.system(f'cal {date}')"),
+    ("same name in another function", "from datetime import date\ndef f():\n    date = 'x'\n@mcp.tool()\ndef t(day: date):\n    os.system(f'cal {day}')"),
+    ("a class that exists in recent versions", "try:\n    from enum import StrEnum\nexcept ImportError:\n    from enum import Enum\n    class StrEnum(str, Enum):\n        pass\nclass A(StrEnum):\n    a = 'a'\n@mcp.tool()\ndef t(a: A):\n    os.system(a)"),
+)
+def test_a_type_is_read_where_it_is_written(source):
+    assert rules_of(source) == set()
+
+
+@cases(
+    ("redefined", "from datetime import date\ndate = str\n@mcp.tool()\ndef t(d: date):\n    os.system(f'cal {d}')"),
+    ("redefined around the tool", "from uuid import UUID\ndef reg(mcp, UUID):\n    @mcp.tool()\n    def t(d: UUID):\n        os.system(f'x {d}')"),
+    ("another module", "from .types import date\n@mcp.tool()\ndef t(d: date):\n    os.system(f'cal {d}')"),
+    ("one import of two", "try:\n    from .types import Id\nexcept ImportError:\n    Id = int\n@mcp.tool()\ndef t(d: Id):\n    os.system(f'x {d}')"),
+)
+def test_a_name_that_may_be_another_type_fires(source):
+    assert rules_of(source) == {SHELL}
+
+
+@pytest.mark.parametrize(
+    "declared",
+    [
+        "class Act(str, Enum):\n    start = 'start'",
+        "class Act(StrEnum):\n    start = 'start'",
+        "class Act(enum.IntEnum):\n    one = 1",
+        "@enum.unique\nclass Act(Enum):\n    start = 'start'",
+        "class Text(str, Enum):\n    pass\nclass Act(Text):\n    start = 'start'",
+        "class Act(str, Enum):\n    a = ('a', 1)\n    def __new__(cls, v, n):\n        o = str.__new__(cls, v)\n        o._value_ = v\n        return o",
+        "Act = Enum('Act', ['start', 'stop'])",
+    ],
+)
+def test_an_enumeration_of_the_file_is_silent(declared):
+    assert types_rules(declared, "name: Act", "name.value") == set()
+    assert types_rules(declared, "name: list[Act] | None = None", "name") == set()
+
+
+@pytest.mark.parametrize(
+    "declared",
+    [
+        "class Act(str):\n    pass",
+        "class Act(Base):\n    start = 'start'",
+        "class Act(Base, Enum):\n    start = 'start'",
+        "class Act(str, Enum):\n    a = 'a'\n    @classmethod\n    def _missing_(cls, v):\n        o = str.__new__(cls, v)\n        o._value_ = v\n        return o",
+        "class Act(str, Enum):\n    a = 'a'\nclass Act(str):\n    pass",
+        "@check\nclass Act(str, Enum):\n    a = 'a'",
+    ],
+)
+def test_a_class_that_may_hold_a_text_fires(declared):
+    assert types_rules(declared, "name: Act", "name") == {SHELL}
+
+
+ARGS_MODEL = """
+class Kind(str, Enum):
+    a = 'a'
+class Size(BaseModel):
+    height: int
+    unit: str
+class Args(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    n: int = Field(ge=1)
+    day: date | None = None
+    kind: Kind
+    size: Size
+    sizes: list[Size] = []
+    text: str
+    @field_validator('n')
+    @classmethod
+    def positive(cls, value):
+        return abs(value)
+    @field_validator('day', mode='before')
+    @classmethod
+    def parse(cls, value, info):
+        return value or None
+    @property
+    def label(self):
+        return self.text
+class More(Args):
+    count: PositiveInt
+"""
+
+
+@pytest.mark.parametrize("used", ["n", "day", "kind.value", "size.height", "sizes[0].height", "count"])
+@pytest.mark.parametrize("params", ["args: More", "args: Optional[More] = None", "args: 'More'"])
+def test_a_field_that_holds_no_text_is_silent(used, params):
+    assert types_rules(ARGS_MODEL, params, f"args.{used}") == set()
+
+
+@pytest.mark.parametrize(
+    "used",
+    ["text", "size.unit", "sizes[0].unit", "size", "label", "unknown", "model_dump()", "sizes"],
+)
+def test_the_rest_of_the_model_fires(used):
+    assert types_rules(ARGS_MODEL, "args: More", f"args.{used}") == {SHELL}
+    assert types_rules(ARGS_MODEL, "args: More", "args") == {SHELL}
+
+
+def test_a_model_is_followed_like_any_value():
+    helper = ARGS_MODEL + "def run(a, b):\n    os.system(f'x {a.%s}')\n"
+    body = "for item in args.sizes:\n    run(b=1, a=item)\nother = args\nrun(other.size, 2)"
+    assert rules_of(TYPES + helper % "height" + tool(body, "args: Args")) == set()
+    assert rules_of(TYPES + helper % "unit" + tool(body, "args: Args")) == {SHELL}
+
+
+def test_a_field_replaced_by_a_text_fires():
+    body = "args.n = args.text\nos.system(f'x {args.n}')"
+    assert rules_of(TYPES + ARGS_MODEL + tool(body, "args: Args")) == {SHELL}
+
+
+def test_a_model_without_text_is_silent_as_a_whole():
+    model = "class Args(BaseModel):\n    n: int\n    day: date\n"
+    assert types_rules(model, "args: Args", "args.model_dump_json()") == set()
+    model += "    model_config = ConfigDict(extra='allow')\n"
+    assert types_rules(model, "args: Args", "args.model_dump_json()") == {SHELL}
+    assert types_rules(model, "args: Args", "args.n") == set()
+
+
+@cases(
+    ("not a model", "class Args:\n    n: int"),
+    ("model of another file", "class Args(Base):\n    n: int"),
+    ("mixed with a class of another file", "class Args(BaseModel, Base):\n    n: int"),
+    ("two types", "class Args(BaseModel):\n    n: int | str"),
+    ("overridden", "class A(BaseModel):\n    n: int\nclass Args(A):\n    n: str"),
+    ("plain validator", "class Args(BaseModel):\n    n: int\n    @field_validator('n', mode='plain')\n    def f(cls, v):\n        return v"),
+    ("wrap validator for all", "class Args(BaseModel):\n    n: int\n    @field_validator('*', mode='wrap')\n    def f(cls, v, h):\n        return v"),
+    ("inherited validator", "class A(BaseModel):\n    @field_validator('*', mode='plain')\n    def f(cls, v):\n        return v\nclass Args(A):\n    n: int"),
+    ("validator that sees the other fields", "class Args(BaseModel):\n    s: str\n    n: int\n    @field_validator('n')\n    def f(cls, v, info):\n        return info.data['s']"),
+    ("validator from elsewhere", "class Args(BaseModel):\n    n: int\n    _c = field_validator('n', mode='plain')(check)"),
+    ("unknown decorator", "class Args(BaseModel):\n    n: int\n    @check('n')\n    def f(cls, v):\n        return v"),
+    ("set after the check", "class Args(BaseModel):\n    s: str\n    n: int = 0\n    @model_validator(mode='after')\n    def f(self):\n        self.n = self.s\n        return self"),
+    ("built without a check", "class Args(BaseModel):\n    n: int\n    @model_validator(mode='wrap')\n    @classmethod\n    def f(cls, data, h):\n        return cls.model_construct(**data)"),
+    ("defined twice", "class Args(BaseModel):\n    n: int\nclass Args(BaseModel):\n    n: str"),
+)
+def test_a_field_whose_type_proves_nothing_fires(source):
+    assert types_rules(source, "args: Args", "args.n") == {SHELL}
+
+
+def test_either_of_two_models_fires():
+    models = "class A(BaseModel):\n    n: int\n    s: str\nclass B(BaseModel):\n    n: str\n"
+    assert types_rules(models, "args: A | B", "args.n") == {SHELL}
+    source = "def run(a):\n    os.system(f'x {a.n}')\n" + tool("run(a)\nrun(b)", "a: A, b: B")
+    assert rules_of(TYPES + models + source) == {SHELL}
+
+
+def test_types_that_refer_to_each_other_are_read_quickly():
+    wide = "\n".join(f"T{i} = tuple[{', '.join([f'T{i + 1}'] * 50)}]" for i in range(3)) + "\nT3 = int"
+    loop = "class Node(BaseModel):\n    n: int\n    children: list['Node']\n"
+    start = time.perf_counter()
+    assert types_rules(wide, "name: T0", "name") == set()
+    assert types_rules(loop, "node: Node", "node.children[0].children[1].n") == set()
+    assert time.perf_counter() - start < 2
 
 
 def test_a_parameter_without_annotation_fires():

@@ -48,6 +48,7 @@ from .values import (
     join,
     without,
 )
+from .variables import Env, Exits, Variables
 
 if TYPE_CHECKING:
     from .analyzer import Program
@@ -80,7 +81,6 @@ _UNSURE_MESSAGE = (
     "database, which nothing in this file shows"
 )
 
-Env = dict[str, Value]
 Keywords = list[tuple[str | None, Value]]
 
 
@@ -102,12 +102,12 @@ class Walker:
         self.returns = CLEAN
         self.hits: dict[tuple[int, int, str], Hit] = {}
         params = program.states[function.index].params
-        self.env: Env = {name: params.get(name, CLEAN) for name in function.params}
+        self.env = Variables({name: params.get(name, CLEAN) for name in function.params})
         self._outer: list[Env] = []  # variables of the functions around this one
         while function.index:
             function = self.module.functions[function.parent]
             self._outer.append(program.states[function.index].variables)
-        self._loops: list[list[Env]] = []  # variables at each break and continue
+        self._loops: list[Exits] = []  # the open ones
 
     def run(self) -> None:
         self._body(self.function.node.body)
@@ -121,14 +121,6 @@ class Walker:
             if (value := env.get(name)) is not None:
                 return as_own(value)
         return None
-
-    def _merge(self, ends: list[Env]) -> None:
-        """Continue with what any of the paths leaves behind."""
-        merged = dict(ends[0])
-        for env in ends[1:]:
-            for name, value in env.items():
-                merged[name] = join(merged[name], value) if name in merged else value
-        self.env = merged
 
     # statements ----------------------------------------------------------------
 
@@ -160,7 +152,7 @@ class Walker:
                 return True
             case ast.Break() | ast.Continue():
                 if self._loops:
-                    self._loops[-1].append(dict(self.env))
+                    self._loops[-1].add()
                 return True
             case ast.If():
                 return self._if(stmt)
@@ -181,21 +173,23 @@ class Walker:
             case ast.ClassDef():
                 for node in (*stmt.decorator_list, *stmt.bases, *stmt.keywords):
                     self._part(node)
-                around = dict(self.env)
+                self.env.enter()
                 self._body(stmt.body)
-                self.env = around
+                self.env.leave()
             case _:
                 self._parts(stmt)
         return False
 
     def _if(self, stmt: ast.If) -> bool:
         self._eval(stmt.test)
-        start, ends = self.env, []
+        ends: list[Env] = []
         for body in (stmt.body, stmt.orelse):
-            self.env = dict(start)
-            if not self._body(body):
-                ends.append(self.env)
-        self._merge(ends or [start])
+            self.env.enter()
+            left = self._body(body)
+            changes = self.env.leave()
+            if not left:
+                ends.append(changes)
+        self.env.merge(ends)
         return not ends
 
     def _loop(self, stmt: ast.For | ast.AsyncFor | ast.While) -> None:
@@ -203,59 +197,74 @@ class Walker:
         # inside a loop that is itself read twice.
         rounds = 1 if self._loops else 2
         source = None if isinstance(stmt, ast.While) else self._eval(stmt.iter)
-        left_from: list[Env] = []
         for _ in range(rounds):
             if source is None:
                 self._eval(stmt.test)
-            ends = [dict(self.env)]
+            exits = Exits(self.env)
+            ends = [{}, exits.changes]  # {}: no turn at all
+            self._loops.append(exits)
+            self.env.enter()
             if source is not None:
                 self._assign_item(stmt.target, stmt.iter, source)
-            self._loops.append(left_from)
-            if not self._body(stmt.body):
-                ends.append(self.env)
+            left = self._body(stmt.body)
+            changes = self.env.leave()
+            if not left:
+                ends.append(changes)
             self._loops.pop()
-            self._merge(ends + left_from)
+            self.env.merge(ends)
         self._body(stmt.orelse)
 
     def _try(self, stmt: ast.Try | ast.TryStar) -> bool:
-        start, ends = self.env, []
-        self.env = dict(start)
+        ends: list[Env] = []
+        self.env.enter()
         left = self._body(stmt.body)
-        stopped = [start, self.env]  # the body may have stopped anywhere
-        self.env = dict(self.env)
-        if not (self._body(stmt.orelse) or left):
-            ends.append(self.env)
+        stopped = [{}, self.env.changes()]  # it may have stopped anywhere
+        left = self._body(stmt.orelse) or left
+        changes = self.env.leave()
+        if not left:
+            ends.append(changes)
+        self.env.enter()  # what every handler starts from
+        self.env.merge(stopped)
+        handled: list[Env] = []
         for handler in stmt.handlers:
-            self._merge(stopped)
+            self.env.enter()
             if handler.type is not None:
                 self._eval(handler.type)
-            if not self._body(handler.body):
-                ends.append(self.env)
-        self._merge(ends or stopped)
+            left = self._body(handler.body)
+            changes = self.env.leave()
+            if not left:
+                handled.append(changes)
+        self.env.merge(handled)
+        changes = self.env.leave()
+        if handled:
+            ends.append(changes)
+        self.env.merge(ends or stopped)
         return self._body(stmt.finalbody) or not ends
 
     def _match(self, stmt: ast.Match) -> bool:
         subject = Value(self._eval(stmt.subject).mask & TAINT)
-        start, ends = self.env, []
+        ends: list[Env] = []
         complete = False
         for case in stmt.cases:
-            self.env = dict(start)
+            self.env.enter()
             for node in ast.walk(case.pattern):
                 if isinstance(node, ast.MatchMapping):
                     name = node.rest
                 else:
                     name = node.name if isinstance(node, (ast.MatchAs, ast.MatchStar)) else None
                 if name is not None:
-                    self.env[name] = subject
+                    self.env.set(name, subject)
             if case.guard is not None:
                 self._eval(case.guard)
             elif isinstance(case.pattern, ast.MatchAs) and case.pattern.pattern is None:
                 complete = True  # ``case _:``
-            if not self._body(case.body):
-                ends.append(self.env)
+            left = self._body(case.body)
+            changes = self.env.leave()
+            if not left:
+                ends.append(changes)
         if not complete:
-            ends.append(start)
-        self._merge(ends or [start])
+            ends.append({})
+        self.env.merge(ends)
         return not ends
 
     def _definition(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
@@ -309,7 +318,7 @@ class Walker:
 
     def _assign(self, target: ast.expr, value: Value) -> None:
         if isinstance(target, ast.Name):
-            self.env[target.id] = value
+            self.env.set(target.id, value)
         elif isinstance(target, (ast.Tuple, ast.List)):
             for elt in target.elts:
                 self._assign(elt, Value(value.mask))
@@ -318,7 +327,7 @@ class Walker:
         elif isinstance(target, ast.Attribute):
             self._eval(target.value)
             if (key := _variable(target)) is not None:
-                self.env[key] = value
+                self.env.set(key, value)
         elif isinstance(target, ast.Subscript):
             self._eval(target.slice)
             self._eval(target.value)
@@ -335,7 +344,7 @@ class Walker:
         ):
             self._assign(target.elts[0], CLEAN)  # the index is a number
             target = target.elts[1]
-        self._assign(target, Value(value.mask & ~TABLE))
+        self._assign(target, Value(value.mask & ~TABLE, model=value.model))
 
     def _augment(self, stmt: ast.AugAssign) -> None:
         added = self._eval(stmt.value)
@@ -360,7 +369,7 @@ class Walker:
         old = self._stored(key) or CLEAN
         if nested or argvs is UNKNOWN:
             argvs = None if old.argvs is None else UNKNOWN
-        self.env[key] = Value(old.mask | added & _CONTENT, argvs)
+        self.env.set(key, Value(old.mask | added & _CONTENT, argvs))
 
     # expressions ------------------------------------------------------------------
 
@@ -386,7 +395,7 @@ class Walker:
                 return Value(self._parts(node).mask | TABLE)
             case ast.Subscript():
                 self._eval(node.slice)
-                return Value(self._eval(node.value).mask)
+                return self._eval(node.value)._replace(argvs=None)
             case ast.BoolOp():
                 result = self._eval(node.values[0])
                 for value in node.values[1:]:
@@ -421,6 +430,9 @@ class Walker:
             return SOURCE
         if (key := _variable(node)) is not None and (stored := self._stored(key)) is not None:
             return stored
+        if value.model is not None:
+            is_closed, model = self.module.types.field(value.model, node.attr)
+            return CLEAN if is_closed else Value(value.mask & ~TABLE, model=model)
         return Value(value.mask & ~TABLE)
 
     def _binary(self, node: ast.BinOp) -> Value:
@@ -467,17 +479,15 @@ class Walker:
         given = {arg.arg: CLEAN for arg in every if arg is not None}
         given.update(self._defaults(args))
         hidden = {name: self.env.get(name) for name in given}
-        self.env.update(given)
+        for name, value in given.items():
+            self.env.set(name, value)
         value = self._eval(node.body)
         self._restore(hidden)
         return Value(value.mask & _CONTENT)
 
     def _restore(self, hidden: dict[str, Value | None]) -> None:
         for name, value in hidden.items():
-            if value is None:
-                self.env.pop(name, None)
-            else:
-                self.env[name] = value
+            self.env.set(name, value)
 
     # calls --------------------------------------------------------------------------
 
@@ -582,7 +592,7 @@ class Walker:
         old = (self._stored(key) if key is not None else None) or CLEAN
         if func.attr not in _ADDERS:
             if old.argvs is not None and func.attr not in _READERS:
-                self.env[key] = Value(old.mask, UNKNOWN)
+                self.env.set(key, Value(old.mask, UNKNOWN))
             return
         if old.argvs is None and not given:
             return

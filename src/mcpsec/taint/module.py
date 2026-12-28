@@ -10,7 +10,8 @@ from __future__ import annotations
 import ast
 from dataclasses import dataclass, field
 
-from .names import Names, dotted_name, last_name, names_a_request
+from .names import Names, last_name, names_a_request
+from .types import Types
 
 FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 
@@ -31,11 +32,6 @@ _CALLBACKS = {
     "run_in_executor": 1,
 }
 _THREADS = frozenset({"Thread", "Process"})
-
-_SCALARS = frozenset({"int", "float", "bool"})
-_COLLECTIONS = frozenset({"list", "tuple", "set", "frozenset"})
-_TYPING = ("typing.", "typing_extensions.")
-_MAX_DEPTH = 8  # aliases of aliases
 
 _FUNCTIONS = frozenset({ast.FunctionDef, ast.AsyncFunctionDef})
 _BLOCKS = frozenset({ast.If, ast.Try, ast.With})
@@ -85,6 +81,8 @@ class Module:
         self._bases: dict[str, list[ast.expr]] = {}
         #: Expressions a name was given anywhere: aliases, lists, loop sources.
         self._assigned: dict[str, list[ast.expr]] = {}
+        self.types = Types(self.names, self._assigned, lambda scope: self.functions[scope].parent)
+        self._class_fields: set[int] = set()  # nodes naming a field, not a variable
         self._annotated: list[tuple[str, ast.expr]] = []
         self._created: list[tuple[str, ast.expr, int]] = []
         self._instances: dict[str, set[str]] = {}  # variable or attribute -> classes
@@ -109,12 +107,15 @@ class Module:
                 scope = self._add_function(node, scope, owner)
             elif kind is ast.ClassDef:
                 self.names.bound.add(node.name)
+                self.types.add_class(node, scope)
                 self._methods.setdefault(node.name, {})
                 self._bases.setdefault(node.name, []).extend(node.bases)
                 inner_owner = node.name
             elif owner is not None and kind in _BLOCKS:
                 inner_owner = owner  # ``if TYPE_CHECKING:`` in a class body
             elif kind in _NOTED:
+                if owner is not None and kind is ast.AnnAssign:
+                    self._class_fields.add(id(node.target))
                 self._note(node, scope)
             self.functions[scope].size += 1
             for name in node._fields:  # ast.iter_child_nodes, without the operators
@@ -134,7 +135,10 @@ class Module:
         self.functions.append(function)
         self.functions[scope].children.append(function.index)
         self.names.bound.add(node.name)
+        for param in params:
+            self.types.bind(param, function.index)
         if owner is None:
+            self.types.bind(node.name, scope)
             self._local.setdefault((scope, node.name), []).append(function.index)
         else:
             self._methods[owner].setdefault(node.name, []).append(function.index)
@@ -146,6 +150,8 @@ class Module:
         elif isinstance(node, ast.Name):
             if isinstance(node.ctx, ast.Store):
                 self.names.bound.add(node.id)
+                if id(node) not in self._class_fields:
+                    self.types.bind(node.id, scope)
         elif isinstance(node, ast.arg):
             self.names.bound.add(node.arg)
             if node.annotation is not None:
@@ -336,65 +342,24 @@ class Module:
                 todo.append(node.func.value)  # for f in TOOLS.values()
         return found
 
-    def free_params(self, function: Function) -> list[str]:
-        """Parameters of a tool that may hold any text the caller sends."""
+    def free_params(self, function: Function) -> list[tuple[str, str | None]]:
+        """Parameters of a tool that may hold any text the caller sends.
+
+        Each comes with the pydantic model of this file it is an instance of, if any:
+        some fields of a model may not hold a text.
+        """
         args = function.node.args
         named = [*args.posonlyargs, *args.args]
         if function.owner is not None and not function.decorated_with("staticmethod"):
             named = named[1:]  # self
         named += [*args.kwonlyargs, *(arg for arg in (args.vararg, args.kwarg) if arg is not None)]
-        validated = self.tools[function.index]
+        if not self.tools[function.index]:
+            return [(arg.arg, None) for arg in named]
         return [
-            arg.arg for arg in named if not (validated and self._is_validated(arg.annotation))
+            (arg.arg, self.types.model(arg.annotation, function.parent))
+            for arg in named
+            if not self.types.is_closed(arg.annotation, function.parent)
         ]
-
-    def _is_validated(self, node: ast.expr | None, depth: int = 0) -> bool:
-        """True when the framework only lets numbers or listed values through."""
-        if node is None or depth > _MAX_DEPTH:
-            return False
-        if isinstance(node, ast.Constant):
-            if not isinstance(node.value, str):
-                return node.value is None or node.value is ...
-            try:
-                return self._is_validated(ast.parse(node.value, mode="eval").body, depth + 1)
-            except (SyntaxError, ValueError):
-                return False
-        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
-            return self._is_validated(node.left, depth) and self._is_validated(node.right, depth)
-        if isinstance(node, ast.Subscript):
-            return self._is_validated_generic(node, depth + 1)
-        name = dotted_name(node)
-        if name is None:
-            return False
-        if self.names.is_only(name, _SCALARS):
-            return True
-        if name.rpartition(".")[2] == "Context" and name not in self._methods:
-            return True  # given by the framework, not by the caller
-        aliases = self._assigned.get(name, [])
-        return len(aliases) == 1 and self._is_validated(aliases[0], depth + 1)
-
-    def _is_validated_generic(self, node: ast.Subscript, depth: int) -> bool:
-        name = dotted_name(node.value) or ""
-        if name.partition(".")[0] in self.names.bound:
-            return False
-        items = node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice]
-        targets = self.names.resolve(name)
-        kinds = {target.rpartition(".")[2] for target in targets if target.startswith(_TYPING)}
-        if len(kinds) != len(targets):
-            return name in _COLLECTIONS and all(self._is_validated(item, depth) for item in items)
-        if kinds == {"Literal"}:
-            return True
-        if kinds == {"Annotated"}:
-            return self._is_validated(items[0], depth) and not any(map(_changes_value, items[1:]))
-        return kinds <= {"Optional", "Union", "List", "Tuple", "Set", "Sequence"} and all(
-            self._is_validated(item, depth) for item in items
-        )
-
-
-def _changes_value(metadata: ast.expr) -> bool:
-    """``SkipValidation`` or ``BeforeValidator(f)``: the type no longer tells the value."""
-    name = last_name(metadata.func if isinstance(metadata, ast.Call) else metadata) or ""
-    return name.endswith("Validator") or name == "SkipValidation"
 
 
 def _registered(call: ast.Call) -> list[tuple[ast.expr, bool]]:

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 import re
+from typing import Literal
 
 from .values import OWN, SHELL, SQL
 
@@ -108,6 +109,11 @@ _SQL_START = re.compile(
     r"|show|describe|merge)\s",
     re.IGNORECASE,
 )
+
+
+def parse_python(source: str, mode: Literal["exec", "eval"] = "exec") -> ast.Module | ast.Expression:
+    """Parse scanned code. Raises like ``ast.parse``."""
+    return ast.parse(source, mode=mode)
 
 
 def reads_as_sql(text: str) -> bool:

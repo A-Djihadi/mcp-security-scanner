@@ -2,7 +2,8 @@
 
 A mask of bits, so that merging two values is an ``or`` and every fixed point
 terminates. ``argvs`` lists the argument lists the value may be, None when it is
-not known to be a list.
+not known to be a list. ``model`` is the pydantic model of the file that a tainted
+value is an instance of, or a list of.
 """
 
 from __future__ import annotations
@@ -39,6 +40,7 @@ UNKNOWN: frozenset[Argv] = frozenset({(Arg(None, True),)})
 class Value(NamedTuple):
     mask: int = 0
     argvs: frozenset[Argv] | None = None
+    model: str | None = None
 
 
 CLEAN = Value()
@@ -56,13 +58,13 @@ def without(mask: int, dangers: int) -> int:
 def as_param(value: Value) -> Value:
     """``value`` once it is a parameter of the function it is given to."""
     taint = (value.mask | value.mask >> _PARAM_SHIFT) & OWN
-    return Value(value.mask & ~TAINT | taint << _PARAM_SHIFT, value.argvs)
+    return value._replace(mask=value.mask & ~TAINT | taint << _PARAM_SHIFT)
 
 
 def as_own(value: Value) -> Value:
     """``value`` seen from an inner function: no longer one of its parameters."""
     taint = (value.mask | value.mask >> _PARAM_SHIFT) & OWN
-    return Value(value.mask & ~TAINT | taint, value.argvs)
+    return value._replace(mask=value.mask & ~TAINT | taint)
 
 
 def join(a: Value, b: Value) -> Value:
@@ -80,7 +82,11 @@ def join(a: Value, b: Value) -> Value:
         argvs = a.argvs | b.argvs
         if len(argvs) > _MAX_ARGVS:
             argvs = UNKNOWN
-    return Value(a.mask | b.mask, argvs)
+    if a.model == b.model or not b.mask & TAINT:
+        model = a.model
+    else:
+        model = None if a.mask & TAINT else b.model
+    return Value(a.mask | b.mask, argvs, model)
 
 
 def as_list(value: Value) -> frozenset[Argv]:
