@@ -25,7 +25,7 @@ that any call with a tainted argument is tainted is unchanged.
 **Shell or argument list.** `FLOW-shell-injection` (error) keeps `os.system`, `os.popen`,
 `getoutput`, any `subprocess` call that may use a shell, and any call where the input picks
 the program or the code: `[tainted, ...]`, `["bash", "-c", tainted]`, `["python", tainted]`,
-`["ssh", host, tainted]`. Input placed after a program it does not choose becomes a new
+`["npx", tainted]`, `["ssh", host, tainted]`. Input placed after a program it does not choose becomes a new
 rule, `FLOW-argument-injection` (warning). The lower level needs proof: a non-literal
 `shell=`, `**options`, `executable=`, or a list the analysis cannot follow stays an error.
 
@@ -51,6 +51,8 @@ declares no authentication.
   helper into a sink. The old heuristic caught it by accident, along with every safe call.
 - A sink inside a helper that receives tool input as a parameter (already missed before).
 - `cmd.append(tainted)` on a clean list (already missed before).
+- Interpreters and launchers are a fixed list (`argv.py`). A program outside it is assumed
+  not to run its arguments as code.
 - Option injection is only a warning, although some programs run commands from an option
   (`git -c core.sshCommand=...`).
 - A flow in test code that a CI job runs on untrusted input is only a note.

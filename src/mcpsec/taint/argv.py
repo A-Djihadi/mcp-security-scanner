@@ -24,7 +24,17 @@ Argv = tuple[Arg, ...]
 
 # ``ssh host words...`` joins the words and hands them to the remote shell.
 _SHELL_LIKE = SHELLS | {"ssh"}
-_LAUNCHERS = WRAPPERS | {"timeout", "nice", "ionice", "setsid", "xargs", "time"}
+# ``npx``, ``uvx`` and ``bunx`` download and run the package they are given.
+_LAUNCHERS = WRAPPERS | {
+    "timeout", "nice", "ionice", "setsid", "xargs", "time", "npx", "uvx", "bunx",
+}
+# More programs whose first operand, or the value of these flags, is code.
+_SCRIPTED = {
+    "awk": {"-e", "--source"}, "gawk": {"-e", "--source"}, "mawk": {"-e"}, "nawk": {"-e"},
+    "sed": {"-e", "--expression"}, "osascript": {"-e"}, "lua": {"-e"}, "rscript": {"-e"},
+}
+# ``find . -exec <program>``
+_EXEC_FLAGS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
 _DURATION = re.compile(r"\d+(\.\d+)?[smhd]?")
 # Used when the program itself is not a literal, e.g. ``[sys.executable, "-c", x]``.
 _COMMON_INLINE_FLAGS = frozenset({"-c", "/c", "-e", "--eval"})
@@ -58,7 +68,8 @@ def _any_tainted(args: list[Arg]) -> bool:
 
 
 def _interpreter_flags(base: str) -> set[str] | None:
-    return INLINE_CODE.get(base) or INLINE_CODE.get(base.rstrip("0123456789."))
+    table = INLINE_CODE | _SCRIPTED
+    return table.get(base) or table.get(base.rstrip("0123456789."))
 
 
 def _is_launcher_option(text: str | None) -> bool:
@@ -92,6 +103,8 @@ def _nested_shell(args: list[Arg]) -> bool:
     for i, arg in enumerate(args[:-1]):
         if arg.text is None:
             continue
+        if arg.text in _EXEC_FLAGS and args[i + 1].tainted:
+            return True
         base, following = basename(arg.text), args[i + 1].text or ""
         flags = _interpreter_flags(base)
         if (base in SHELLS and following.startswith(("-", "/"))) or (

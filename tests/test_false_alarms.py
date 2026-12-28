@@ -120,6 +120,8 @@ def test_helper_that_reads_a_source_itself_fires(scan, call):
         'cmd = ["ping"] + items\n    subprocess.run(cmd)',
         'subprocess.run(["git", "-c", host, "status"])',
         'subprocess.run(["docker", "run", host])',
+        'subprocess.run(["awk", "{print $1}", host])',
+        'subprocess.run(["npx", "-y", "prettier@3.0.0", host])',
         'subprocess.run(["env", "A=1", "timeout", "5", "ping", host])',
     ],
 )
@@ -161,6 +163,11 @@ def test_input_in_the_arguments_of_a_fixed_program_is_a_warning(scan, body):
         'subprocess.run(["ssh", "server", host])',
         'subprocess.run(["timeout", "5", host])',
         "subprocess.run(SHELL + [host])",
+        'subprocess.run(["awk", host, "data.txt"])',
+        'subprocess.run(["sed", "-n", "-e", host])',
+        'subprocess.run(["osascript", "-e", host])',
+        'subprocess.run(["find", ".", "-exec", host, ";"])',
+        'subprocess.run(["npx", "-y", host])',
     ],
 )
 def test_shell_or_program_chosen_by_input_stays_an_error(scan, body):
