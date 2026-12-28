@@ -252,7 +252,9 @@ def test_directory_without_permission_is_reported(repo, capsys):
     finally:
         (root / "secret").chmod(0o755)
     assert code == 2
-    assert [u["path"] for u in run["properties"]["mcpsec"]["coverage"]["unreadable"]] == ["secret"]
+    [unreadable] = run["properties"]["mcpsec"]["coverage"]["unreadable"]
+    assert unreadable["path"] == "secret"
+    assert str(root) not in unreadable["reason"]
 
 
 def test_rule_that_crashes_on_a_file_is_reported_not_raised(repo, capsys, monkeypatch):

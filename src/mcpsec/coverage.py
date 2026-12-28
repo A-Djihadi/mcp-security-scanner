@@ -25,7 +25,9 @@ class Coverage:
 
     def add_unreadable(self, path: str, error: BaseException) -> None:
         """A file whose content escaped the rules, wholly or in part."""
-        reason = " ".join(str(error).split())[:300] or type(error).__name__
+        # An OSError's text holds the absolute path, which differs between machines.
+        text = error.strerror if isinstance(error, OSError) else str(error)
+        reason = " ".join((text or type(error).__name__).split())[:300]
         self.unreadable.setdefault(path, reason)
         for group in list(self.read):
             self.read[group] = [p for p in self.read[group] if p != path]
