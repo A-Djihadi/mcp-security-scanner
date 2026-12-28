@@ -25,7 +25,8 @@ The unit every parser produces and every rule consumes. Discriminated by `kind`.
 
 **`McpServer` (kind=mcp_server)** — `payload`: `command` (str|null), `args`
 (list[str]), `env` (dict), `cwd` (str|null), `transport` (`stdio`|`remote`),
-`url` (str|null), `type` (str|null, raw transport type), `headers` (dict). Every
+`url` (str|null), `type` (str|null, raw transport type), `headers` (dict), `secret_headers` (list[str], headers a
+`server.json` declares as secret). Every
 field carries its own `SourceLocation` so a rule can point at exactly the
 offending `args` element, `command` value, or header value.
 
@@ -39,7 +40,7 @@ declaration line), `local` (bool, npm: another package of the repository), `laun
 set by `RepoContext`, ADR-0012).
 
 **`PythonSource` (kind=python_source)** — `payload`: `source` (str, the raw file
-text). Produced by `PythonSourceParser` for each `*.py` file; consumed by the
+text), `tools` (int, MCP tool handlers recognized). Produced by `PythonSourceParser` for each `*.py` file; consumed by the
 `FLOW-*` taint rules (T22, ADR-0009), which run a stdlib-`ast` taint analysis
 over the source. `is_test` (bool) is set by `RepoContext` (ADR-0012). `name` is the normalized file path; `location` is the file
 itself (line 1).
@@ -92,6 +93,12 @@ Interface: `write(findings: list[Finding], rules: RuleRegistry, out: Path) -> No
 Maps `Finding` + rule metadata to a single-run SARIF 2.1.0 document. Purely a
 projection; holds no domain logic.
 
+### Coverage
+
+What a scan read and did not read: `read` and `not_analyzed` (paths by language or file
+name), `unreadable` (path and reason), `mcp_tools`. Built by the CLI, projected by both
+writers. An unreadable file forces exit code 2.
+
 ### CLI / Scanner
 
 Entry point. Responsibilities: parse args, discover files, dispatch to parsers,
@@ -123,7 +130,7 @@ flowchart LR
 
 1. **Discovery** walks the target path, matching known filenames
    (`mcp.json`, `.mcp.json`, `claude_desktop_config.json`, `package.json`,
-   `requirements.txt`, `pyproject.toml`, `SKILL.md`, Hermes `profiles/*/skills/*/SKILL.md`).
+   `requirements.txt`, `pyproject.toml`, `server.json`, `SKILL.md`, Hermes `profiles/*/skills/*/SKILL.md`).
 2. **Parsers** each emit `Target[]` (empty list = "not for me").
 3. **RuleEngine** applies enabled rules, dedups, sorts deterministically.
 4. **SARIFWriter** / **TextFormatter** project findings to output.

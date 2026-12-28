@@ -10,8 +10,8 @@ Taxonomy
 **Sources** — values an attacker controls (the analysis treats them as tainted):
 
 1. The parameters of an MCP tool handler, i.e. a ``FunctionDef`` /
-   ``AsyncFunctionDef`` decorated with ``*.tool`` (``@mcp.tool()``,
-   ``@server.tool()``, bare ``@tool``, ...).
+   ``AsyncFunctionDef`` decorated with ``*.tool`` or ``*.call_tool``
+   (``@mcp.tool()``, bare ``@tool``, the low-level ``@server.call_tool()``, ...).
 2. An attribute access on ``.params`` (``request.params["x"]``), matching the
    ``request.params`` pattern named in ADR-0009.
 
@@ -61,9 +61,11 @@ from .argv import Arg, Argv, runs_tainted_code
 
 # --- Taxonomy tables ---------------------------------------------------------
 
-#: Shell sinks, matched by the fully-qualified callable name (``import os`` /
-#: ``import subprocess`` style). Bare aliases (``from subprocess import run``)
-#: are not resolved — a documented "to verify" limitation.
+#: Decorators that register an MCP tool handler, matched by their last name.
+_TOOL_DECORATORS = frozenset({"tool", "call_tool"})
+
+#: Shell sinks, matched by the fully-qualified callable name once imports are
+#: resolved (``from subprocess import run as r``, ``import os as o``).
 _SHELL_SINKS = frozenset(
     {
         "os.system",
@@ -155,7 +157,7 @@ def _dotted_name(node: ast.AST) -> str | None:
     if isinstance(node, ast.Attribute):
         base = _dotted_name(node.value)
         if base is None:
-            return node.attr
+            return f"?.{node.attr}"  # method of an expression: ``make().run``
         return f"{base}.{node.attr}"
     return None
 
@@ -183,7 +185,23 @@ def _decorator_name(dec: ast.expr) -> str | None:
 
 
 def _is_tool_handler(func: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    return any(_decorator_name(dec) == "tool" for dec in func.decorator_list)
+    return any(_decorator_name(dec) in _TOOL_DECORATORS for dec in func.decorator_list)
+
+
+def count_tool_handlers(tree: ast.Module) -> int:
+    """Number of MCP tool handlers the analysis recognizes."""
+    return sum(_is_tool_handler(func) for func in _collect_functions(tree))
+
+
+def _captured_names(pattern: ast.pattern) -> list[str]:
+    """Names bound by a ``case`` pattern: ``{"host": h, **rest}``, ``[first, *others]``."""
+    names = []
+    for node in ast.walk(pattern):
+        if isinstance(node, (ast.MatchAs, ast.MatchStar)):
+            names.append(node.name)
+        elif isinstance(node, ast.MatchMapping):
+            names.append(node.rest)
+    return [name for name in names if name is not None]
 
 
 def _may_use_shell(call: ast.Call) -> bool:
@@ -200,12 +218,55 @@ def _may_use_shell(call: ast.Call) -> bool:
     return False
 
 
-def _collect_functions(tree: ast.Module) -> dict[str, ast.FunctionDef | ast.AsyncFunctionDef]:
-    funcs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            funcs[node.name] = node
-    return funcs
+def _collect_functions(tree: ast.Module) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
+    """Every function, including methods and functions sharing a name."""
+    return [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    ]
+
+
+class _Names:
+    """What the names of one module refer to, from its import statements."""
+
+    def __init__(self, tree: ast.Module, defined: set[str]) -> None:
+        self._defined = defined
+        self._imports: dict[str, set[str]] = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    top = alias.name.split(".")[0]
+                    self._add(alias.asname or top, alias.name if alias.asname else top)
+            elif isinstance(node, ast.ImportFrom):
+                module = "." * node.level + (node.module or "")
+                for alias in node.names:
+                    if alias.name == "*":
+                        for known in _SHELL_SINKS | SANITIZERS:
+                            if known.rpartition(".")[0] == module:
+                                self._add(known.rpartition(".")[2], known)
+                    else:
+                        self._add(alias.asname or alias.name, f"{module}.{alias.name}")
+
+    def _add(self, name: str, target: str) -> None:
+        self._imports.setdefault(name, set()).add(target)
+
+    def _resolve(self, dotted: str) -> set[str]:
+        head, dot, rest = dotted.partition(".")
+        return {
+            (target + dot + rest).removeprefix("builtins.")
+            for target in self._imports.get(head, {head})
+        }
+
+    def sink(self, dotted: str, sinks: frozenset[str]) -> str | None:
+        """The sink ``dotted`` may be. One possible meaning is enough."""
+        return min(self._resolve(dotted) & sinks, default=None)
+
+    def is_sanitizer(self, dotted: str) -> bool:
+        """True only when ``dotted`` can be nothing but a known sanitizer."""
+        return dotted.partition(".")[0] not in self._defined and (
+            self._resolve(dotted) <= SANITIZERS
+        )
 
 
 # --- Taint propagation -------------------------------------------------------
@@ -214,8 +275,9 @@ def _collect_functions(tree: ast.Module) -> dict[str, ast.FunctionDef | ast.Asyn
 class _TaintAnalyzer:
     """Walks one function/module body, tracking tainted names and sink hits."""
 
-    def __init__(self, returns_taint: frozenset[str]) -> None:
+    def __init__(self, returns_taint: frozenset[str], names: _Names) -> None:
         self.returns_taint = returns_taint
+        self.names = names
         self.tainted: set[str] = set()
         self.findings: list[TaintFinding] = []
         self.lines: list[str] = []
@@ -247,7 +309,7 @@ class _TaintAnalyzer:
             return self._taint_expr(node.value)
         if isinstance(node, ast.Subscript):
             return self._taint_expr(node.value)
-        if isinstance(node, ast.Starred):
+        if isinstance(node, (ast.Starred, ast.Await)):
             return self._taint_expr(node.value)
         if isinstance(node, ast.BinOp):
             return self._taint_expr(node.left) or self._taint_expr(node.right)
@@ -288,7 +350,7 @@ class _TaintAnalyzer:
         kw_taints = [self._taint_expr(k.value) for k in node.keywords]
         callee_tainted = self._taint_expr(node.func)
 
-        if dotted in SANITIZERS:
+        if dotted is not None and self.names.is_sanitizer(dotted):
             return False  # sanitized: result is clean
 
         self._check_sink(node, arg_taints)
@@ -301,13 +363,13 @@ class _TaintAnalyzer:
         dotted = _dotted_name(node.func)
         if dotted is None:
             return
-        if dotted in _CODE_EVAL_SINKS:
+        if sink := self.names.sink(dotted, _CODE_EVAL_SINKS):
             if arg_taints and arg_taints[0]:
-                self._record("FLOW-code-eval", dotted, node)
+                self._record("FLOW-code-eval", sink, node)
             return
-        if dotted in _SHELL_SINKS:
+        if sink := self.names.sink(dotted, _SHELL_SINKS):
             if arg_taints and arg_taints[0]:
-                self._record_command(node, dotted)
+                self._record_command(node, sink)
             return
         if (isinstance(node.func, ast.Attribute) and node.func.attr in _SQL_SINKS
                 and arg_taints and arg_taints[0]):
@@ -492,12 +554,23 @@ class _TaintAnalyzer:
             self.visit_body(stmt.finalbody)
             return
 
+        if isinstance(stmt, ast.Match):
+            tainted = self._taint_expr(stmt.subject)
+            for case in stmt.cases:
+                if tainted:
+                    for name in _captured_names(case.pattern):
+                        self._remember(name, None)
+                        self.tainted.add(name)
+                self._taint_expr(case.guard)
+                self.visit_body(case.body)
+            return
+
         if isinstance(stmt, ast.Assert):
             self._taint_expr(stmt.test)
             return
 
         # Import/ImportFrom/Pass/Global/Nonlocal/Delete/Raise/Break/Continue/
-        # Match/TypeAlias and anything else: no taint effect.
+        # TypeAlias and anything else: no taint effect.
 
     def _assign(self, target: ast.expr, value: ast.expr) -> None:
         tainted = self._taint_expr(value)
@@ -525,7 +598,7 @@ class _TaintAnalyzer:
 
 
 def _compute_returns_taint(
-    funcs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
+    funcs: list[ast.FunctionDef | ast.AsyncFunctionDef], names: _Names
 ) -> frozenset[str]:
     """Names of functions that return taint whatever they are called with.
 
@@ -536,13 +609,13 @@ def _compute_returns_taint(
     changed = True
     while changed:
         changed = False
-        for name, func in funcs.items():
-            if name in returns:
+        for func in funcs:
+            if func.name in returns:
                 continue
-            analyzer = _TaintAnalyzer(frozenset(returns))
+            analyzer = _TaintAnalyzer(frozenset(returns), names)
             analyzer.visit_body(func.body)
             if analyzer.return_tainted:
-                returns.add(name)
+                returns.add(func.name)
                 changed = True
     return frozenset(returns)
 
@@ -559,24 +632,23 @@ def analyze_python(source: str) -> list[TaintFinding]:
 
     lines = source.splitlines()
     funcs = _collect_functions(tree)
-    returns_taint = _compute_returns_taint(funcs)
-    tool_handlers = {name for name, f in funcs.items() if _is_tool_handler(f)}
+    names = _Names(tree, {func.name for func in funcs})
+    returns_taint = _compute_returns_taint(funcs, names)
 
     findings: list[TaintFinding] = []
 
-    module_analyzer = _TaintAnalyzer(returns_taint)
+    module_analyzer = _TaintAnalyzer(returns_taint, names)
     module_analyzer.lines = lines
     module_analyzer.visit_body(tree.body)
     findings.extend(module_analyzer.findings)
 
-    for name in sorted(funcs):
-        func = funcs[name]
-        analyzer = _TaintAnalyzer(returns_taint)
+    for func in funcs:
+        analyzer = _TaintAnalyzer(returns_taint, names)
         analyzer.lines = lines
         params = set(_param_names(func))
         # Module-level lists (``BASE = ["bash", "-c"]``) are visible in functions.
         analyzer.argvs = {k: v for k, v in module_analyzer.argvs.items() if k not in params}
-        if name in tool_handlers:
+        if _is_tool_handler(func):
             analyzer.tainted = params
             analyzer.in_tool = True
         analyzer.visit_body(func.body)

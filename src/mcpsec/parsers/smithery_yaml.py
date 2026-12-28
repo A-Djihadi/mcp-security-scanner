@@ -32,14 +32,14 @@ import yaml
 
 from ..errors import ParseError
 from ..model import SourceLocation, Target, TargetKind
-from ._common import normalize_path
+from ._common import normalize_path, read_text
 
 
 class SmitheryYamlParser:
     """Parse a ``smithery.yaml`` into a single ``McpServer`` target."""
 
     def parse(self, path: Path) -> list[Target]:
-        text = path.read_text(encoding="utf-8")
+        text = read_text(path)
         try:
             root = yaml.compose(text, Loader=yaml.SafeLoader)
         except yaml.YAMLError as exc:

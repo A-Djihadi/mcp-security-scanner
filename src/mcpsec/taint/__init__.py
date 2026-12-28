@@ -2,6 +2,6 @@
 
 from __future__ import annotations
 
-from .analyzer import SANITIZERS, TaintFinding, analyze_python
+from .analyzer import SANITIZERS, TaintFinding, analyze_python, count_tool_handlers
 
-__all__ = ["SANITIZERS", "TaintFinding", "analyze_python"]
+__all__ = ["SANITIZERS", "TaintFinding", "analyze_python", "count_tool_handlers"]

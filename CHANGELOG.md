@@ -2,12 +2,26 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — versioning: [SemVer](https://semver.org/).
 
-## [Unreleased]
+## [0.3.0] - Unreleased
 ### Added
+- Coverage in every report: files read, code no rule reads (by language), files that could not
+  be read, MCP tools recognized. `No findings` is printed only when everything was read. SARIF:
+  `runs[0].properties.mcpsec.coverage` and `runs[0].invocations`.
+- `server.json` (MCP registry manifest): `remotes`, declared headers, `packages`.
+- `FLOW-*`: `@server.call_tool()` handlers, `from subprocess import run`, import aliases, `match`
+  statements and `await` expressions.
 - `FLOW-argument-injection` (warning): tool input placed in the argument list of a fixed
   program, without a shell. It was reported as `FLOW-shell-injection` (error).
 
+### Changed
+- A file that cannot be read no longer stops the scan. The report is written and names it, and
+  the exit code stays 2. This now includes Python files that do not compile, which were
+  skipped silently. The body of a `SKILL.md` with a broken header is still checked.
+
 ### Fixed
+- An unexpected exception exits with code 2, not 1 ("findings present").
+- SARIF declares the installed version instead of 0.1.0.
+- `FLOW-*`: functions sharing a name in one file are all analyzed, not only the last one.
 - `FLOW-*`: a function returning its parameter no longer taints calls made with safe
   values. A call is tainted by its arguments, or by a function that reads a source.
 - `FLOW-*`: findings in test code are notes, except inside an MCP tool handler.

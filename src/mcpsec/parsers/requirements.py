@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 
 from ..model import SourceLocation, Target, TargetKind
-from ._common import is_pinned_python, normalize_path, split_pep508
+from ._common import is_pinned_python, normalize_path, read_text, split_pep508
 
 _INLINE_COMMENT = re.compile(r"\s+#.*$")
 
@@ -19,7 +19,7 @@ class RequirementsParser:
     """
 
     def parse(self, path: Path) -> list[Target]:
-        text = path.read_text(encoding="utf-8")
+        text = read_text(path)
         targets: list[Target] = []
         for line_no, raw in enumerate(text.splitlines(), 1):
             line = _INLINE_COMMENT.sub("", raw).strip()
