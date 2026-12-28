@@ -230,8 +230,26 @@ class DEPKnownVulnerability:
                     self.id, target, f"vulnerability {vuln_id}", exc
                 )
                 continue
-            if isinstance(record, dict):  # 404 on the record is "no data"
+            if isinstance(record, dict):
                 records[vuln_id] = record
+            else:  # 404: the flaw is announced, its record is missing
+                notes[str(vuln_id)] = Finding(
+                    rule_id=self.id,
+                    level="note",
+                    message=(
+                        f'OSV.dev lists vulnerability "{vuln_id}" for dependency '
+                        f'"{target.name}" version "{version}" but has no record of it '
+                        "(data unavailable)"
+                    ),
+                    location=target.location,
+                    properties={
+                        "data_unavailable": True,
+                        "ecosystem": ecosystem,
+                        "version": version,
+                        "vuln_id": vuln_id,
+                    },
+                    identity=f"{ecosystem}/{target.name.lower()}/{vuln_id}",
+                )
 
         findings: list[Finding] = []
         for numbers in _same_flaw(records):
