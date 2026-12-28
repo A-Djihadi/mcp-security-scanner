@@ -2,6 +2,23 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — versioning: [SemVer](https://semver.org/).
 
+## [Unreleased]
+### Added
+- `FLOW-argument-injection` (warning): tool input placed in the argument list of a fixed
+  program, without a shell. It was reported as `FLOW-shell-injection` (error).
+
+### Fixed
+- `FLOW-*`: a function returning its parameter no longer taints calls made with safe
+  values. A call is tainted by its arguments, or by a function that reads a source.
+- `FLOW-*`: findings in test code are notes, except inside an MCP tool handler.
+- `DEP-unpinned`: a note when a lock file fixes the version, unless the package is meant to
+  be started with `npx` or `uvx`; silent for `workspace:`, `file:`, `link:`, `portal:` and
+  `catalog:`.
+- `MCP-header-secret`: `${input:x}`, `${env:X}`, `${X:-}` and `<YOUR_TOKEN>` are not secrets. A
+  known token format next to a placeholder is now reported.
+- `MCP-insecure-transport`: silent for loopback addresses; a malformed URL no longer stops the scan.
+- `MCP-remote-no-auth`: the message says that authentication is not declared, not that it is missing.
+
 ## [0.2.0] - 2026-11-09
 ### Added
 - `mcpsec triage`: advisory LLM explanation and fix for each finding, orchestrated with
