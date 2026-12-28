@@ -25,6 +25,7 @@ from .parsers import (
     SmitheryYamlParser,
 )
 from .rules import build_default_registry
+from .rules.dependency_registry import merge_unavailable
 from .sarif import SARIFWriter
 from .text import format_report
 from .urls import redact_urls
@@ -227,7 +228,7 @@ def _collect(args: argparse.Namespace, root: Path):
         targets.extend(parsed)
         coverage.mcp_tools += sum(target.payload.get("tools", 0) for target in parsed)
 
-    findings = engine.run(targets)
+    findings = merge_unavailable(engine.run(targets))
     for target, error in engine.failures:
         path = Path(target.location.path).relative_to(root).as_posix()
         coverage.add_unreadable(path, error)

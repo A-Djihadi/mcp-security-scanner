@@ -17,6 +17,8 @@ never a false verdict.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from ..model import Finding, Target, TargetKind
 from ..sources import DataUnavailable
 
@@ -56,7 +58,9 @@ def _declared_version(version_spec: str | None) -> str | None:
     return spec or None
 
 
-def _data_unavailable_finding(rule_id: str, target: Target, what: str) -> Finding:
+def _data_unavailable_finding(
+    rule_id: str, target: Target, what: str, cause: DataUnavailable
+) -> Finding:
     """A note-level diagnostic for a provider failure (never an error verdict)."""
     return Finding(
         rule_id=rule_id,
@@ -66,8 +70,47 @@ def _data_unavailable_finding(rule_id: str, target: Target, what: str) -> Findin
             "(data unavailable)"
         ),
         location=target.location,
-        properties={"data_unavailable": True},
+        properties={
+            "data_unavailable": True,
+            **({"registry": cause.host, "dependencies": [target.name]} if cause.host else {}),
+        },
     )
+
+
+def merge_unavailable(findings: list[Finding]) -> list[Finding]:
+    """One note per registry that gave no usable answer, not one per dependency.
+
+    A dependency whose own name or record is unusable keeps its own note.
+    """
+    result: list[Finding] = []
+    groups: dict[tuple[str, str], list[Finding]] = {}
+    for finding in findings:
+        registry = finding.properties.get("registry")
+        if not registry:
+            result.append(finding)
+            continue
+        group = groups.setdefault((finding.rule_id, registry), [])
+        if not group:
+            result.append(finding)  # holds the place of the group
+        group.append(finding)
+
+    for (rule_id, registry), group in groups.items():
+        declared = {(f.location, *f.properties["dependencies"]) for f in group}
+        count = f"{len(declared)} {'dependency' if len(declared) == 1 else 'dependencies'}"
+        what = "newer versions" if rule_id == DEPOutdated.id else "known vulnerabilities"
+        first = group[0]
+        result[result.index(first)] = replace(
+            first,
+            message=(
+                f"{registry} gave no usable answer for {count}, "
+                f"not fully checked for {what} (data unavailable)"
+            ),
+            properties={
+                **first.properties,
+                "dependencies": sorted({name for f in group for name in f.properties["dependencies"]}),
+            },
+        )
+    return result
 
 
 class DEPOutdated:
@@ -93,8 +136,8 @@ class DEPOutdated:
         provider = self._npm if ecosystem == "npm" else self._pypi
         try:
             latest = provider.latest_version(target.name)
-        except DataUnavailable:
-            return [_data_unavailable_finding(self.id, target, "an outdated version")]
+        except DataUnavailable as exc:
+            return [_data_unavailable_finding(self.id, target, "an outdated version", exc)]
 
         if latest is None:
             return []  # 404: unknown package is "no data", not "outdated"
@@ -167,8 +210,8 @@ class DEPKnownVulnerability:
         }
         try:
             vulns = self._provider.query_vulns([query])
-        except DataUnavailable:
-            return [_data_unavailable_finding(self.id, target, "known vulnerabilities")]
+        except DataUnavailable as exc:
+            return [_data_unavailable_finding(self.id, target, "known vulnerabilities", exc)]
 
         records: dict[str, dict] = {}
         notes: dict[str, Finding] = {}
@@ -178,9 +221,9 @@ class DEPKnownVulnerability:
                 continue
             try:
                 record = self._provider.get_vuln(vuln_id)
-            except DataUnavailable:
+            except DataUnavailable as exc:
                 notes[str(vuln_id)] = _data_unavailable_finding(
-                    self.id, target, f"vulnerability {vuln_id}"
+                    self.id, target, f"vulnerability {vuln_id}", exc
                 )
                 continue
             if isinstance(record, dict):  # 404 on the record is "no data"
@@ -295,8 +338,8 @@ class DEPUnknown:
 
         try:
             popular = self._provider.popular_packages()
-        except DataUnavailable:
-            return [_data_unavailable_finding(self.id, target, "a typosquat check")]
+        except DataUnavailable as exc:
+            return [_data_unavailable_finding(self.id, target, "a typosquat check", exc)]
 
         candidates = [p for p in popular if isinstance(p, str) and p != name]
         best: str | None = None

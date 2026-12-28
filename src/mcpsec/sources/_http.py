@@ -9,6 +9,7 @@ memoized per client instance for the duration of a run.
 
 from __future__ import annotations
 
+import contextlib
 import http.client
 import ipaddress
 import json
@@ -19,7 +20,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any
 from urllib.parse import SplitResult, urlsplit
 
@@ -32,6 +33,11 @@ DEFAULT_ATTEMPTS = 2  # total attempts — to verify
 # ``timeout`` restarts at every read, so a peer sending one byte at a time never
 # trips it. This is the limit for one URL, retries and all addresses included.
 DEFAULT_MAX_SECONDS = 30.0
+# What a whole scan may lose on requests that fail. The reserve lets each of the
+# three registries fail once more after the shared part is gone.
+MAX_LOST_SECONDS = 300.0
+_REGISTRY_RESERVE = 3 * DEFAULT_MAX_SECONDS
+MAX_FAILURES_IN_A_ROW = 2
 # Addresses tried for one host. All of them are checked, whatever their number.
 MAX_ADDRESSES = 4
 # Upper bound on a response body: a hostile endpoint must not exhaust memory.
@@ -48,12 +54,16 @@ class DataUnavailable(Exception):
 
     ``kind`` discriminates the cause for callers that treat some failures as a
     definite outcome (e.g. the reachability probe treats "refused" as
-    "unreachable" but re-raises a timeout).
+    "unreachable" but re-raises a timeout). ``host`` is set when the failure comes
+    from a host, not from the name or the address that was asked for.
     """
 
-    def __init__(self, message: str, *, kind: str = "network") -> None:
+    def __init__(
+        self, message: str, *, kind: str = "network", host: str | None = None
+    ) -> None:
         super().__init__(redact_urls(message))
         self.kind = kind
+        self.host = host
 
 
 def run_bounded[T](seconds: float, what: str, func: Callable[..., T], *args: Any) -> T:
@@ -82,6 +92,51 @@ def run_bounded[T](seconds: float, what: str, func: Callable[..., T], *args: Any
     return result
 
 
+class NetworkBudget:
+    """Keeps a scan from waiting for hosts that do not answer. One per scan.
+
+    A host that fails twice in a row is not contacted again. When the shared time
+    is used up, MCP servers are not contacted any more, and a registry is given up
+    at its first failure: one that answers is read to the end, however long.
+    """
+
+    # The host did its part, whatever we think of the answer.
+    _ANSWERED = frozenset({"http", "redirect", "too-large"})
+    # Nothing was asked: the URL is broken or its address is forbidden.
+    _NOT_ASKED = frozenset({"invalid", "blocked"})
+
+    def __init__(self) -> None:
+        self._left = MAX_LOST_SECONDS - _REGISTRY_RESERVE
+        self._failures: dict[str, int] = {}
+        self._given_up: dict[str, str] = {}
+
+    @contextlib.contextmanager
+    def request(self, host: str, max_seconds: float, *, registry: bool) -> Iterator[float]:
+        """Wrap one request; yields the seconds it may take."""
+        reason = self._given_up.get(host)
+        if reason is None and self._left <= 0 and not registry:
+            reason = "too much time already lost on hosts that do not answer"
+        if reason is not None:
+            raise DataUnavailable(f"not contacted: {reason}", kind="skipped", host=host)
+        started = time.monotonic()
+        try:
+            yield max_seconds if registry else min(max_seconds, self._left)
+        except DataUnavailable as exc:
+            exc.host = host
+            if exc.kind in self._ANSWERED:
+                self._failures.pop(host, None)
+                raise
+            self._left -= time.monotonic() - started
+            if exc.kind not in self._NOT_ASKED:
+                self._failures[host] = self._failures.get(host, 0) + 1
+                if self._failures[host] >= MAX_FAILURES_IN_A_ROW:
+                    self._given_up[host] = f"{host} failed twice in a row"
+                elif self._left <= 0:
+                    self._given_up[host] = f"{host} failed and too much time is already lost"
+            raise
+        self._failures.pop(host, None)
+
+
 class _HttpClient:
     """Bounded-timeout, bounded-retry, per-run memoized fetcher over ``urllib``."""
 
@@ -91,10 +146,12 @@ class _HttpClient:
         timeout: float = DEFAULT_TIMEOUT,
         max_attempts: int = DEFAULT_ATTEMPTS,
         max_seconds: float = DEFAULT_MAX_SECONDS,
+        budget: NetworkBudget | None = None,
     ) -> None:
         self._timeout = timeout
         self._max_attempts = max_attempts
         self._max_seconds = max_seconds
+        self._budget = budget or NetworkBudget()
         self._cache: dict[tuple[Any, ...], Any] = {}
 
     def get_json(self, url: str) -> Any:
@@ -111,16 +168,23 @@ class _HttpClient:
             return None
         return self._parse(url, raw)
 
-    def get(self, url: str, *, addresses: list[str] | None = None) -> bytes | None:
+    def get(
+        self,
+        url: str,
+        *,
+        addresses: list[str] | None = None,
+        max_seconds: float | None = None,
+    ) -> bytes | None:
         """GET raw bytes; ``None`` on 404. Raises ``DataUnavailable``.
 
         With ``addresses`` (verified by :func:`public_addresses`), connect to one
         of them without resolving the host again, and do not follow redirects: a
         3xx raises ``DataUnavailable`` with ``kind="redirect"``. Only the status
         matters to that caller, so the body is not read and ``b""`` is returned:
-        an SSE endpoint keeps its body open forever.
+        an SSE endpoint keeps its body open forever. That caller also holds the
+        network budget, which covers the name lookup, and gives ``max_seconds``.
         """
-        return self._fetch("GET", url, addresses=addresses)
+        return self._fetch("GET", url, addresses=addresses, max_seconds=max_seconds)
 
     def _fetch(
         self,
@@ -128,6 +192,7 @@ class _HttpClient:
         url: str,
         payload: dict | None = None,
         addresses: list[str] | None = None,
+        max_seconds: float | None = None,
     ) -> bytes | None:
         key = (
             method,
@@ -137,9 +202,14 @@ class _HttpClient:
         )
         if key in self._cache:
             return self._cache[key]
-        result = run_bounded(
-            self._max_seconds, display_url(url), self._attempt, method, url, payload, addresses
-        )
+        with (
+            self._budget.request(host_of(url), self._max_seconds, registry=True)
+            if addresses is None
+            else contextlib.nullcontext(max_seconds or self._max_seconds)
+        ) as seconds:
+            result = run_bounded(
+                seconds, display_url(url), self._attempt, method, url, payload, addresses, seconds
+            )
         self._cache[key] = result
         return result
 
@@ -149,8 +219,9 @@ class _HttpClient:
         url: str,
         payload: dict | None,
         addresses: list[str] | None,
+        max_seconds: float,
     ) -> bytes | None:
-        deadline = time.monotonic() + self._max_seconds
+        deadline = time.monotonic() + max_seconds
         shown = display_url(url)
         scheme = _split(url).scheme.lower()
         if scheme not in _ALLOWED_SCHEMES:
@@ -213,7 +284,7 @@ class _HttpClient:
                 if len(data) > MAX_RESPONSE_BYTES:
                     raise DataUnavailable(
                         f"response from {shown} exceeds {MAX_RESPONSE_BYTES} bytes",
-                        kind="malformed",
+                        kind="too-large",
                     )
                 return data
 
@@ -230,7 +301,7 @@ class _HttpClient:
             return json.loads(raw)
         except (ValueError, RecursionError) as exc:
             raise DataUnavailable(
-                f"malformed JSON from {display_url(url)}", kind="malformed"
+                f"malformed JSON from {display_url(url)}", kind="malformed", host=host_of(url)
             ) from exc
 
 
@@ -248,6 +319,11 @@ def _split(url: str) -> SplitResult:
         return urlsplit(url)
     except ValueError as exc:
         raise DataUnavailable(f"invalid URL {display_url(url)!r}", kind="invalid") from exc
+
+
+def host_of(url: str) -> str:
+    """Host name of ``url``, ``""`` without one. Raises ``DataUnavailable``."""
+    return (_split(url).hostname or "").rstrip(".")
 
 
 # The only IPv6 block allocated for global unicast (RFC 4291, IANA registry).

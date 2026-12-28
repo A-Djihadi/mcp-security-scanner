@@ -9,6 +9,7 @@ marked "to verify" and pinned by the test fixtures in ``tests/``.
 
 from __future__ import annotations
 
+import time
 from typing import Any
 from urllib.parse import quote
 
@@ -18,13 +19,16 @@ from ._http import (
     DEFAULT_MAX_SECONDS,
     DEFAULT_TIMEOUT,
     DataUnavailable,
+    NetworkBudget,
     _HttpClient,
+    host_of,
     public_addresses,
     run_bounded,
 )
 
 # Endpoints — exact host/paths are "to verify" against the live services.
-OSV_BASE = "https://api.osv.dev"  # to verify
+OSV_HOST = "api.osv.dev"
+OSV_BASE = f"https://{OSV_HOST}"  # to verify
 PYPI_JSON_BASE = "https://pypi.org/pypi"  # PyPI JSON API — to verify
 NPM_REGISTRY = "https://registry.npmjs.org"  # npm registry — to verify
 
@@ -55,9 +59,10 @@ class PyPIProvider:
         client: _HttpClient | None = None,
         timeout: float = DEFAULT_TIMEOUT,
         max_attempts: int = DEFAULT_ATTEMPTS,
+        budget: NetworkBudget | None = None,
     ) -> None:
         self._client = client or _HttpClient(
-            timeout=timeout, max_attempts=max_attempts
+            timeout=timeout, max_attempts=max_attempts, budget=budget
         )
 
     def latest_version(self, name: str) -> str | None:
@@ -77,9 +82,10 @@ class NpmProvider:
         client: _HttpClient | None = None,
         timeout: float = DEFAULT_TIMEOUT,
         max_attempts: int = DEFAULT_ATTEMPTS,
+        budget: NetworkBudget | None = None,
     ) -> None:
         self._client = client or _HttpClient(
-            timeout=timeout, max_attempts=max_attempts
+            timeout=timeout, max_attempts=max_attempts, budget=budget
         )
 
     def latest_version(self, name: str) -> str | None:
@@ -100,9 +106,10 @@ class OSVProvider:
         client: _HttpClient | None = None,
         timeout: float = DEFAULT_TIMEOUT,
         max_attempts: int = DEFAULT_ATTEMPTS,
+        budget: NetworkBudget | None = None,
     ) -> None:
         self._client = client or _HttpClient(
-            timeout=timeout, max_attempts=max_attempts
+            timeout=timeout, max_attempts=max_attempts, budget=budget
         )
 
     def query_batch(self, queries: list[dict]) -> dict:
@@ -116,10 +123,10 @@ class OSVProvider:
             f"{OSV_BASE}/v1/querybatch", {"queries": queries}
         )
         if data is None:
-            raise DataUnavailable("OSV.dev querybatch returned no data", kind="http")
+            raise DataUnavailable("OSV.dev querybatch returned no data", kind="http", host=OSV_HOST)
         if not isinstance(data, dict):
             raise DataUnavailable(
-                "OSV.dev querybatch returned malformed data", kind="malformed"
+                "OSV.dev querybatch returned malformed data", kind="malformed", host=OSV_HOST
             )
         return data
 
@@ -140,7 +147,7 @@ class OSVProvider:
             results = data.get("results") if isinstance(data, dict) else None
             if not isinstance(results, list):
                 raise DataUnavailable(
-                    "OSV.dev querybatch missing results", kind="malformed"
+                    "OSV.dev querybatch missing results", kind="malformed", host=OSV_HOST
                 )
             next_queries: list[dict] = []
             for query, result in zip(active, results):
@@ -183,8 +190,11 @@ class ReachabilityProvider:
         timeout: float = DEFAULT_TIMEOUT,
         max_attempts: int = DEFAULT_ATTEMPTS,
         max_seconds: float = DEFAULT_MAX_SECONDS,
+        budget: NetworkBudget | None = None,
     ) -> None:
         self._timeout = timeout
+        self._max_seconds = max_seconds
+        self._budget = budget or NetworkBudget()
         self._client = client or _HttpClient(
             timeout=timeout, max_attempts=max_attempts, max_seconds=max_seconds
         )
@@ -198,15 +208,8 @@ class ReachabilityProvider:
         ``"reachable"``; it is not followed, because its target is chosen by the
         remote server.
         """
-        addresses = run_bounded(self._timeout, display_url(url), public_addresses, url)
-        if not addresses:
-            raise DataUnavailable(
-                f"not probed: {display_url(url)} is not a public address (loopback, private, "
-                "link-local or unresolvable)",
-                kind="blocked",
-            )
         try:
-            self._client.get(url, addresses=addresses)
+            self._request(url)
             return "reachable"
         except DataUnavailable as exc:
             if exc.kind == "refused":
@@ -214,6 +217,22 @@ class ReachabilityProvider:
             if exc.kind in ("redirect", "http"):
                 return "reachable"
             raise
+
+    def _request(self, url: str) -> None:
+        total = self._timeout + self._max_seconds  # name lookup, then the request
+        with self._budget.request(host_of(url), total, registry=False) as seconds:
+            deadline = time.monotonic() + seconds
+            addresses = run_bounded(
+                min(self._timeout, seconds), display_url(url), public_addresses, url
+            )
+            if not addresses:
+                raise DataUnavailable(
+                    f"not probed: {display_url(url)} is not a public address (loopback, "
+                    "private, link-local or unresolvable)",
+                    kind="blocked",
+                )
+            left = max(0.001, deadline - time.monotonic())
+            self._client.get(url, addresses=addresses, max_seconds=min(self._max_seconds, left))
 
 
 class PopularPackagesProvider:

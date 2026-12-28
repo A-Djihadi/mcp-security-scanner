@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from ..model import RuleRegistry
-from ..sources import ReachabilityProvider
+from ..sources import NetworkBudget, ReachabilityProvider
 from .dependency import DEPUnpinned
 from .dependency_registry import (
     DEPKnownVulnerability,
@@ -105,9 +105,10 @@ def build_default_registry(*, online: bool = False, embedder=None, corpus=None) 
         if online or not getattr(rule, "online", False):
             registry.register(rule)
     if online:
-        for rule in _build_online_rules():
+        budget = NetworkBudget()  # shared: it limits the scan, not one source
+        for rule in _build_online_rules(budget):
             registry.register(rule)
-        registry.register(MCPUnreachable(ReachabilityProvider()))
+        registry.register(MCPUnreachable(ReachabilityProvider(budget=budget)))
         registry.register(MCPUnreachableDiagnostic())
     if embedder is not None:
         if corpus is None:
@@ -116,7 +117,7 @@ def build_default_registry(*, online: bool = False, embedder=None, corpus=None) 
     return registry
 
 
-def _build_online_rules() -> list:
+def _build_online_rules(budget: NetworkBudget) -> list:
     """Construct the registry-backed dependency rules with live providers.
 
     Providers are constructed only under ``--online`` (ADR-0007); construction
@@ -131,7 +132,9 @@ def _build_online_rules() -> list:
     )
 
     return [
-        DEPOutdated(pypi_provider=PyPIProvider(), npm_provider=NpmProvider()),
-        DEPKnownVulnerability(OSVProvider()),
+        DEPOutdated(
+            pypi_provider=PyPIProvider(budget=budget), npm_provider=NpmProvider(budget=budget)
+        ),
+        DEPKnownVulnerability(OSVProvider(budget=budget)),
         DEPUnknown(PopularPackagesProvider()),
     ]
