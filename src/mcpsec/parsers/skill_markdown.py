@@ -8,7 +8,7 @@ import yaml
 
 from ..errors import ParseError
 from ..model import SourceLocation, Target, TargetKind
-from ._common import normalize_path
+from ._common import normalize_path, read_text
 
 
 class SkillMarkdownParser:
@@ -19,8 +19,17 @@ class SkillMarkdownParser:
     """
 
     def parse(self, path: Path) -> list[Target]:
-        text = path.read_text(encoding="utf-8")
-        frontmatter, body, body_start_line = _split_frontmatter(text)
+        text = read_text(path)
+        try:
+            frontmatter, body, body_start_line = _split_frontmatter(text)
+        except ParseError as exc:
+            # An agent may load the skill anyway: check the whole text as body.
+            exc.targets = [self._target(path, {}, text, 1)]
+            raise
+        return [self._target(path, frontmatter, body, body_start_line)]
+
+    @staticmethod
+    def _target(path: Path, frontmatter: dict, body: str, body_start_line: int) -> Target:
 
         body_lines = body.splitlines()
         normalized = normalize_path(path)
@@ -45,15 +54,13 @@ class SkillMarkdownParser:
             "body_lines": body_lines,
         }
 
-        return [
-            Target(
-                kind=TargetKind.SKILL,
-                name=name,
-                location=SourceLocation(path=normalized, start_line=1, start_column=1),
-                payload=payload,
-                field_locations=field_locations,
-            )
-        ]
+        return Target(
+            kind=TargetKind.SKILL,
+            name=name,
+            location=SourceLocation(path=normalized, start_line=1, start_column=1),
+            payload=payload,
+            field_locations=field_locations,
+        )
 
 
 def _split_frontmatter(text: str) -> tuple[dict, str, int]:

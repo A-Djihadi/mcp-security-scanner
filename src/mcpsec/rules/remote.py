@@ -68,7 +68,7 @@ _ENV_REFERENCE = re.compile(
 _TEMPLATE = re.compile(r"<[A-Za-z][A-Za-z0-9 _.-]*>")
 
 
-def _header_is_secret(name: str, value: str) -> bool:
+def _header_is_secret(name: str, value: str, declared_secret: bool = False) -> bool:
     """Return True when a header carries a hardcoded secret literal."""
     value = value.strip()
     literal = _ENV_REFERENCE.sub("", value)
@@ -76,7 +76,7 @@ def _header_is_secret(name: str, value: str) -> bool:
         return True
     if not value or literal != value or _TEMPLATE.search(value):
         return False
-    return name.strip().lower() in _AUTH_HEADERS
+    return declared_secret or name.strip().lower() in _AUTH_HEADERS
 
 
 def _is_plaintext_http(url: str) -> bool:
@@ -153,9 +153,12 @@ class MCPHeaderSecret:
         if not isinstance(headers, dict):
             return []
         locations = _header_locations(target)
+        declared = target.payload.get("secret_headers", ())  # server.json: isSecret
         findings: list[Finding] = []
         for name, value in headers.items():
-            if not isinstance(value, str) or not _header_is_secret(name, value):
+            if not isinstance(value, str) or not _header_is_secret(
+                name, value, name in declared
+            ):
                 continue
             location = locations.get(name) or target.location
             findings.append(
@@ -194,7 +197,7 @@ class MCPRemoteNoAuth:
         headers = target.payload.get("headers")
         if not isinstance(headers, dict):
             headers = {}
-        if _has_auth_header(headers):
+        if _has_auth_header(headers) or target.payload.get("secret_headers"):
             return []
         return [
             Finding(

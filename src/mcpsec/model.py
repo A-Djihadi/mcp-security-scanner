@@ -82,7 +82,8 @@ def compute_fingerprint(rule_id: str, location: SourceLocation) -> str:
     """Stable primary fingerprint for CI baselines (see docs/domain-model.md)."""
     digest = hashlib.sha256()
     for part in (rule_id, location.path, location.start_line, location.snippet):
-        digest.update(str(part).encode("utf-8"))
+        # Undecodable bytes in a file name reach us as surrogates.
+        digest.update(str(part).encode("utf-8", "surrogatepass"))
         digest.update(b"\x00")
     return digest.hexdigest()
 

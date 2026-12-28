@@ -7,7 +7,7 @@ from pathlib import Path
 
 from ..errors import ParseError
 from ..model import SourceLocation, Target, TargetKind
-from ._common import is_pinned_python, normalize_path, split_pep508
+from ._common import is_pinned_python, normalize_path, read_text, split_pep508
 from ._json_pos import LineIndex
 
 
@@ -20,11 +20,11 @@ class PyprojectParser:
     """
 
     def parse(self, path: Path) -> list[Target]:
-        text = path.read_text(encoding="utf-8")
+        text = read_text(path)
         try:
             data = tomllib.loads(text)
         except tomllib.TOMLDecodeError as exc:
-            raise ParseError(f"invalid TOML in {path}: {exc}") from exc
+            raise ParseError(f"invalid TOML: {exc}") from exc
 
         index = LineIndex(text)
         targets: list[Target] = []

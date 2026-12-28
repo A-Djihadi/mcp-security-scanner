@@ -1,9 +1,10 @@
-"""Human-readable text formatter (one line per finding)."""
+"""Human-readable text formatter: one line per finding, then the coverage."""
 
 from __future__ import annotations
 
 from collections.abc import Iterable
 
+from .coverage import Coverage
 from .model import Finding
 
 
@@ -24,3 +25,9 @@ def format_findings(findings: Iterable[Finding]) -> str:
     if not lines:
         return ""
     return "\n".join(lines) + "\n"
+
+
+def format_report(findings: Iterable[Finding], coverage: Coverage) -> str:
+    """Findings, or what their absence means, followed by what was read."""
+    body = format_findings(findings) or coverage.verdict_without_findings() + "\n"
+    return f"{body}\n{coverage.as_text()}"

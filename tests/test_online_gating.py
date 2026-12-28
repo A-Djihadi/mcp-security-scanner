@@ -144,5 +144,5 @@ def test_online_flag_with_rules_and_exclude(tmp_path, monkeypatch, capsys):
         ],
         capsys,
     )
-    assert out == ""
+    assert "DEP-outdated" not in out
     assert code == 0

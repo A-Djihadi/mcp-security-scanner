@@ -19,10 +19,15 @@ def _run(argv, capsys=None):
     return code, captured.out, captured.err
 
 
+def _finding_lines(out: str) -> list[str]:
+    """The findings of a text report, without the coverage that follows them."""
+    return out.partition("\n\n")[0].splitlines()
+
+
 def test_text_format_prints_one_line_per_finding(capsys):
     code, out, _ = _run(["scan", str(E2E), "--format", "text"], capsys)
     assert code == 1  # error-level findings present
-    lines = out.splitlines()
+    lines = _finding_lines(out)
     assert lines == [
         ('[error] MCP-shell-unrestricted — mcp.json:4:18 — '
             'server "shell-runner" runs an unrestricted shell (command "bash")'),
@@ -48,7 +53,7 @@ def test_output_writes_sarif_and_keeps_stdout_clean(tmp_path, capsys):
 
 def test_rules_restrict_to_named_rules(capsys):
     _, out, _ = _run(["scan", str(E2E), "--format", "text", "--rules", "DEP-unpinned"], capsys)
-    lines = out.splitlines()
+    lines = _finding_lines(out)
     assert len(lines) == 1
     assert lines[0].startswith("[warning] DEP-unpinned")
 
@@ -58,14 +63,14 @@ def test_exclude_rule_removes_named_rule(capsys):
         ["scan", str(E2E), "--format", "text", "--exclude-rule", "SKL-remote-code-exec"],
         capsys,
     )
-    lines = out.splitlines()
+    lines = _finding_lines(out)
     assert len(lines) == 3
     assert all(not line.startswith("[error] SKL-remote-code-exec") for line in lines)
 
 
 def test_severity_threshold_filters_lower_severity(capsys):
     _, out, _ = _run(["scan", str(E2E), "--format", "text", "--severity", "error"], capsys)
-    lines = out.splitlines()
+    lines = _finding_lines(out)
     assert len(lines) == 3
     assert all(line.startswith("[error]") for line in lines)
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from ..errors import ParseError
 from ..model import SourceLocation
 from ._json_pos import LineIndex
 
@@ -21,6 +22,14 @@ _SEMVER = re.compile(r"^\d+(\.\d+){0,2}([-+][0-9A-Za-z.-]+)?$")
 def normalize_path(path: Path) -> str:
     """Return a URI-safe, forward-slash path string (relative to scan root)."""
     return str(path).replace("\\", "/")
+
+
+def read_text(path: Path) -> str:
+    """Decode a UTF-8 file, with or without a byte order mark."""
+    try:
+        return path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise ParseError(f"not valid UTF-8: {exc}") from exc
 
 
 def location(

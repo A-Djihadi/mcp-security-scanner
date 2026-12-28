@@ -6,7 +6,7 @@ from pathlib import Path
 
 from ..model import Target, TargetKind
 from . import _json_pos
-from ._common import is_pinned_npm, location, normalize_path, raw_line
+from ._common import is_pinned_npm, location, normalize_path, raw_line, read_text
 from .mcp_config import build_server_target
 
 # Another package of the same repository, or (``catalog:``) a version declared in
@@ -22,7 +22,7 @@ class PackageJsonParser:
     """
 
     def parse(self, path: Path) -> list[Target]:
-        text = path.read_text(encoding="utf-8")
+        text = read_text(path)
         root = _json_pos.parse(text)
         index = _json_pos.LineIndex(text)
         targets: list[Target] = []

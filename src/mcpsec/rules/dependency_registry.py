@@ -34,9 +34,11 @@ def _is_pinned(target: Target) -> bool:
     return target.payload.get("pinned") is True
 
 
-def _ecosystem(manifest: str | None) -> str:
-    """Map a manifest filename to an OSV/npm ecosystem label."""
-    base = (manifest or "").replace("\\", "/").rsplit("/", 1)[-1].lower()
+def _ecosystem(target: Target) -> str:
+    """OSV ecosystem label: declared by the parser, else from the manifest name."""
+    if declared := target.payload.get("ecosystem"):
+        return declared
+    base = (target.payload.get("manifest") or "").replace("\\", "/").rsplit("/", 1)[-1].lower()
     return "npm" if base == "package.json" else "PyPI"
 
 
@@ -85,7 +87,7 @@ class DEPOutdated:
         if declared is None:
             return []
 
-        ecosystem = _ecosystem(target.payload.get("manifest"))
+        ecosystem = _ecosystem(target)
         provider = self._npm if ecosystem == "npm" else self._pypi
         try:
             latest = provider.latest_version(target.name)
@@ -156,7 +158,7 @@ class DEPKnownVulnerability:
         if version is None:
             return []
 
-        ecosystem = _ecosystem(target.payload.get("manifest"))
+        ecosystem = _ecosystem(target)
         query = {
             "package": {"name": target.name, "ecosystem": ecosystem},
             "version": version,

@@ -97,13 +97,39 @@ coverage are calibrated against synthetic probes, not a production corpus; they
 should be re-tuned against real-world skill data before relying on this rule as
 a CI gate.
 
+### What is read, and what is not
+
+Every report ends with its coverage: the files read, the code no rule reads (by language),
+the files that could not be read, and the number of MCP tools recognized. `No findings` is
+printed only when everything was read. In SARIF, see `runs[0].properties.mcpsec.coverage`.
+
+| Input | Rules |
+|-------|-------|
+| Python (`*.py`) | `FLOW-*`, from the parameters of functions decorated with `@….tool` or `@….call_tool`, and from `request.params` |
+| JavaScript, TypeScript, Go, Rust, other languages | none: listed as not analyzed |
+| `mcp.json`, `.mcp.json`, `claude_desktop_config.json`, `mcpServers` in `package.json` | `MCP-*` |
+| `server.json` (MCP registry manifest) | `MCP-*` on `remotes`, declared headers and package command lines; `DEP-*` on npm and PyPI packages |
+| `smithery.yaml` | `MCP-*`, when the start command is literal |
+| `SKILL.md` | `SKL-*` |
+| `package.json`, `requirements.txt`, `pyproject.toml` | `DEP-*` |
+| `node_modules`, virtual environments, caches, `.git` | skipped, not listed |
+| `dist`, `build` | skipped, code and manifests listed as not analyzed |
+
+Known limits of the Python analysis: tools registered without a decorator, input passed to a
+sink inside another function or another file, and `asyncio.create_subprocess_*` are not
+followed. See [ADR-0009](docs/adr/0009-taint-flow-analysis.md) and
+[ADR-0012](docs/adr/0012-fewer-false-alarms.md).
+
 ### Exit codes
 
 | Code | Meaning |
 |------|---------|
 | 0 | Scan completed; no findings at or above `--fail-on`. |
 | 1 | Scan completed; one or more findings at or above `--fail-on`. |
-| 2 | Internal error (bad args, unreadable path, parse error). |
+| 2 | Internal error or bad arguments, or a file could not be read. The report is still written and names the file. |
+
+A file that cannot be read never gives 0 or 1, whatever the findings: breaking the header of a
+`SKILL.md` must not be a way around the gate. Use `--exclude` for files that are broken on purpose.
 
 ## Rules
 
@@ -140,7 +166,7 @@ a CI gate.
 
 `mcpsec triage` runs the same scan, then explains each finding and proposes a fix with a
 **local** model (Ollama). It is advisory: findings, levels and the exit code are never
-changed by the model ([ADR-0011](docs/adr/0011-llm-triage-advisory.md)).
+changed by the model (2 when a file could not be read) ([ADR-0011](docs/adr/0011-llm-triage-advisory.md)).
 
 ```bash
 uv sync --extra agent                 # LangGraph + Langfuse

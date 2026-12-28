@@ -2,7 +2,8 @@
 
 The engine owns the enable/disable set and severity threshold (ADR-0002). It
 deduplicates identical findings, filters below the severity threshold, and
-sorts deterministically by (path, line, column, rule id, message).
+sorts deterministically by (path, line, column, rule id, message). A rule that
+fails on a target does not stop the run: the failure is kept in ``failures``.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ class RuleEngine:
         self._registry = registry
         self._disabled = frozenset(disabled)
         self._min_severity = min_severity
+        self.failures: list[tuple[Target, Exception]] = []
 
     def run(self, targets: Iterable[Target]) -> list[Finding]:
         findings: list[Finding] = []
@@ -38,7 +40,10 @@ class RuleEngine:
             if rule.id in self._disabled:
                 continue
             for target in targets:
-                findings.extend(rule.check(target))
+                try:
+                    findings.extend(rule.check(target))
+                except Exception as exc:  # noqa: BLE001 - hostile input must not hide the other files
+                    self.failures.append((target, exc))
 
         findings = dedupe_findings(findings)
         if self._min_severity is not None:

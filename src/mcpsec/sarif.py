@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import cast
 
 from . import __version__
+from .coverage import Coverage
 from .model import Finding, RuleMetadata, RuleRegistry, sort_findings
 
 
@@ -43,17 +44,27 @@ class SARIFWriter:
         out.write_text(self.dumps(findings, rules, online=online), encoding="utf-8")
 
     def dumps(
-        self, findings: list[Finding], rules: RuleRegistry, *, online: bool = False
+        self,
+        findings: list[Finding],
+        rules: RuleRegistry,
+        *,
+        online: bool = False,
+        coverage: Coverage | None = None,
     ) -> str:
         return json.dumps(
-            self.render(findings, rules, online=online),
+            self.render(findings, rules, online=online, coverage=coverage),
             indent=2,
             sort_keys=True,
             ensure_ascii=True,
         ) + "\n"
 
     def render(
-        self, findings: list[Finding], rules: RuleRegistry, *, online: bool = False
+        self,
+        findings: list[Finding],
+        rules: RuleRegistry,
+        *,
+        online: bool = False,
+        coverage: Coverage | None = None,
     ) -> dict:
         findings = sort_findings(findings)
 
@@ -97,14 +108,33 @@ class SARIFWriter:
             results.append(result)
 
         run: dict = {"tool": {"driver": driver}, "results": results}
-        if online:
-            run["properties"] = {"mcpsec": {"online": True}}
+        properties: dict = {"online": True} if online else {}
+        if coverage is not None:
+            properties["coverage"] = coverage.as_dict()
+            run["invocations"] = [self._invocation(coverage)]
+        if properties:
+            run["properties"] = {"mcpsec": properties}
 
         return {
             "$schema": self.SCHEMA_URI,
             "version": "2.1.0",
             "runs": [run],
         }
+
+    @staticmethod
+    def _invocation(coverage: Coverage) -> dict:
+        """SARIF's own place for files the tool failed to process."""
+        invocation: dict = {"executionSuccessful": not coverage.unreadable}
+        if coverage.unreadable:
+            invocation["toolExecutionNotifications"] = [
+                {
+                    "level": "error",
+                    "message": {"text": f"{path} could not be read: {reason}"},
+                    "locations": [{"physicalLocation": {"artifactLocation": {"uri": path}}}],
+                }
+                for path, reason in sorted(coverage.unreadable.items())
+            ]
+        return invocation
 
     @staticmethod
     def _location(location) -> dict:
