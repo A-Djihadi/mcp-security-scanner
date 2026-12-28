@@ -20,6 +20,15 @@ what follows; the same line in one branch only does not. A branch that returns o
 nothing behind. A branch costs what it changes, not what the function holds: it is undone from a
 journal instead of working on a copy of every variable.
 
+**A block may stop anywhere.** An exception can leave from any statement of a `try` body, so its
+handlers start from every value each variable had since the `try` began, nested blocks included. A
+`finally` also runs after an uncaught exception, a `return` or a `raise`: it sees the same, plus
+what the handlers and the `else` gave. What follows the statement sees only its normal ends, the
+body or a handler that finished. To tell the two apart a `finally` is read twice, and once inside
+another `finally`, so that levels do not multiply the work. A `break` or a `continue` takes what the
+`finally` changes to the end of the loop. After `with contextlib.suppress(...)`, under any
+name it is imported as, the code goes on from every value of the block.
+
 **Follow arguments inside a file.** An argument given to a function, method or inner function of
 the same file taints the matching parameter there, with the shape of the argument list
 (`run(["git", "log", x])` stays a warning). The alert is on the dangerous call, once, however many
@@ -93,6 +102,9 @@ to be the first cause of false errors.
 - Programs and libraries that are not in the tables (`paramiko`, `pexpect`, `os.exec*`,
   `os.spawn*`).
 - The arguments of an MCP prompt.
+- A block interrupted inside a context manager that absorbs exceptions, other than a direct call to
+  `contextlib.suppress`: one written in the project, one from another library, or a `suppress(...)`
+  kept in a variable first. It is read as an ordinary `with`, which ends or lets the exception out.
 - `shlex.quote` is trusted wherever the result is placed, also as the name of the program.
 
 ## What we accept to report wrongly
@@ -103,6 +115,10 @@ to be the first cause of false errors.
   members.
 - A call to a function whose name was given to something else in the same scope.
 - A value read from a database with a parameterized query, then used to build another one.
+- A handler that uses a variable given raw input, then a safe value, when nothing between the two
+  can fail. Every statement is assumed to be able to.
+- A value that an inner `finally` always replaces, in the handler of an outer `try`. The same after a
+  loop left by a `break` or a `continue` that goes through the `finally`.
 - A tool whose purpose is to run the SQL or the command it is given. The flow is real; whether it is
   acceptable depends on who can call the tool.
 

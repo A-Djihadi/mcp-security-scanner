@@ -29,10 +29,14 @@ Early development: only `main` receives fixes.
   shown, and so is a parameter name.
 - An `--online` scan loses at most 5 minutes on requests that fail, and does not insist on a host
   that failed twice in a row. What could not be checked is a note in the report, and so is
-  an answer of OSV.dev that does not cover every dependency asked about.
+  an answer of OSV.dev that does not cover every dependency asked about, or that names a
+  vulnerability without a record.
 - The types of tool and resource parameters are believed when the framework checks them before
   the call (ADR-0013). Any object with a
   `tool` or `resource` decorator is taken for FastMCP.
+- The flow rules assume that a `try` block or a `with contextlib.suppress(...)` may stop at any
+  statement. Another context manager that absorbs exceptions is not recognized: a value that only
+  reaches a dangerous call because such a block was interrupted is missed (ADR-0013).
 - Detection is **signature-based** (see the rule table in the README). A clean scan is not a
   proof of safety: obfuscated or novel patterns can be missed. Please report false negatives
   through the private channel above when they reveal a bypass.

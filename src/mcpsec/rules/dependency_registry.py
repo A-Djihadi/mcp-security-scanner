@@ -12,7 +12,7 @@ I/O-free in ``check()`` (ADR-0007):
 Every provider ``DataUnavailable`` is translated to a note-level diagnostic, never
 an error finding and never a crash (ADR-0007). Unpinned dependencies are skipped
 (that is ``DEP-unpinned``'s concern), and a 404 (unknown package) is "no data",
-never a false verdict.
+never a false verdict. A vulnerability listed by OSV.dev whose record is a 404 is a note.
 """
 
 from __future__ import annotations
