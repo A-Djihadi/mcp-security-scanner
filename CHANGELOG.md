@@ -2,7 +2,7 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — versioning: [SemVer](https://semver.org/).
 
-## [0.3.0] - Unreleased
+## [0.3.0] - 2026-12-28
 ### Added
 - Coverage in every report: files read, code no rule reads (by language), files that could not
   be read, MCP tools recognized. `No findings` is printed only when everything was read. SARIF:
