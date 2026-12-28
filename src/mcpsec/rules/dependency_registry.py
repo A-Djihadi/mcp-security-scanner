@@ -170,7 +170,8 @@ class DEPKnownVulnerability:
         except DataUnavailable:
             return [_data_unavailable_finding(self.id, target, "known vulnerabilities")]
 
-        findings: list[Finding] = []
+        records: dict[str, dict] = {}
+        notes: dict[str, Finding] = {}
         for summary in vulns:
             vuln_id = summary.get("id") if isinstance(summary, dict) else None
             if not vuln_id:
@@ -178,32 +179,59 @@ class DEPKnownVulnerability:
             try:
                 record = self._provider.get_vuln(vuln_id)
             except DataUnavailable:
-                findings.append(
-                    _data_unavailable_finding(self.id, target, f"vulnerability {vuln_id}")
+                notes[str(vuln_id)] = _data_unavailable_finding(
+                    self.id, target, f"vulnerability {vuln_id}"
                 )
                 continue
-            if not isinstance(record, dict):
-                continue  # 404 on the record is "no data"
-            severity = _severity(record)
-            severity_text = severity if severity else "severity unavailable"
+            if isinstance(record, dict):  # 404 on the record is "no data"
+                records[vuln_id] = record
+
+        findings: list[Finding] = []
+        for numbers in _same_flaw(records):
+            known = [number for number in numbers if number in records]
+            vuln_id = numbers[0] if numbers[0].startswith("GHSA-") else known[0]
+            aliases = sorted(set(numbers) - {vuln_id})
+            severity = next(filter(None, (_severity(records[n]) for n in known)), None)
+            also = f", also known as {', '.join(aliases)}" if aliases else ""
             findings.append(
                 Finding(
                     rule_id=self.id,
                     level=self.level,
                     message=(
                         f'dependency "{target.name}" version "{version}" has known '
-                        f'vulnerability "{vuln_id}" ({severity_text})'
+                        f'vulnerability "{vuln_id}" ({severity or "severity unavailable"}){also}'
                     ),
                     location=target.location,
                     properties={
                         "ecosystem": ecosystem,
                         "version": version,
                         "vuln_id": vuln_id,
+                        "aliases": aliases,
                         "severity": severity,
                     },
                 )
             )
-        return findings
+            for number in numbers:
+                notes.pop(number, None)  # already reported from another record
+        return findings + list(notes.values())
+
+
+def _same_flaw(records: dict[str, dict]) -> list[list[str]]:
+    """Group the numbers linked by ``aliases``, directly or through another record.
+
+    OSV.dev returns one record per database (GHSA, PYSEC) for the same flaw. Each
+    group is sorted, GHSA numbers first.
+    """
+    groups: list[set[str]] = []
+    for vuln_id, record in records.items():
+        aliases = record.get("aliases")
+        numbers = {vuln_id}
+        if isinstance(aliases, list):
+            numbers.update(a for a in aliases if isinstance(a, str) and a)
+        linked = [group for group in groups if group & numbers]
+        groups = [group for group in groups if not group & numbers]
+        groups.append(numbers.union(*linked))
+    return [sorted(g, key=lambda n: (not n.startswith("GHSA-"), n)) for g in groups]
 
 
 def damerau_levenshtein(a: str, b: str) -> int:
