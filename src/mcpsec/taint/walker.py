@@ -147,15 +147,22 @@ class Walker:
 
         A field is worth what its object says.
         """
-        parent, dot, attr = name.rpartition(".")
-        if not dot:
+        if "." not in name:
             return self._around(name) if name in self._shared else None
-        if (value := self._around(name)) is not None:
-            return value
-        if attr == "params" and self.module.is_request(ast.Name(parent.rpartition(".")[2])):
-            return SOURCE
-        value = self._known(parent)
-        return None if value is None else self._field(value, attr)
+        value = self._around(name)
+        fields: list[str] = []  # from the closest object that is known
+        while value is None:
+            name, dot, attr = name.rpartition(".")
+            if not dot:
+                return None
+            if attr == "params" and self.module.is_request(ast.Name(name.rpartition(".")[2])):
+                value = SOURCE
+            else:
+                fields.append(attr)
+                value = self._stored(name)
+        for attr in reversed(fields):
+            value = self._field(value, attr)
+        return value
 
     def _known(self, name: str) -> Value | None:
         value = self._stored(name)
@@ -184,10 +191,13 @@ class Walker:
         """``name`` is now another object, which brings its own fields."""
         self._write(name, value)
         fields = self.env.fields.get(name.partition(".")[0])
-        if fields:
-            inside = [field for field in fields if field.startswith(name + ".")]
-            for field in sorted(inside, key=len):
-                self.env.set(field, self._unwritten(field) or CLEAN)
+        if not fields:
+            return
+        for field in sorted((f for f in fields if f.startswith(name + ".")), key=len):
+            parent, _, attr = field.rpartition(".")
+            own = self._field(value, attr) if parent == name else self._unwritten(field)
+            # Even when it is the same value: a ``finally`` may repeat it elsewhere.
+            self.env.set(field, own or CLEAN)
 
     # statements ----------------------------------------------------------------
 

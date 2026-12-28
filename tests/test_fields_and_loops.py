@@ -58,6 +58,7 @@ def test_a_field_written_on_one_path_keeps_its_value_on_the_other(source):
     ("lambda", on_args("job = Args()\njob.name = 'a'\nrun(lambda job=args: os.system(job.name))", "")),
     ("pattern", on_args("job = Args()\njob.name = 'a'\nmatch args:\n    case job:\n        os.system(job.name)", "")),
     ("object of a field", on_args("args.sub.path = 'a'\nargs.sub = pick(args)", "os.system(args.sub.path)")),
+    ("finally in a finally", on_args("try:\n    check()\nfinally:\n    try:\n        check()\n        args.name = 'a'\n    finally:\n        args = pick(args)")),
     ("interrupted", on_args("args.name = 'a'\ntry:\n    args = pick(args)\n    args = Args(name='a')\nexcept OSError:\n    pass")),
 )
 def test_another_object_brings_its_own_fields(source):
@@ -89,6 +90,17 @@ def test_a_container_held_by_a_field_keeps_its_content(source):
 )
 def test_a_field_that_is_safe_on_every_path_is_silent(source):
     assert rules_of(source) == set()
+
+
+def test_a_field_far_inside_an_object_is_read():
+    field = "args" + ".a" * 600
+    assert rules_of(on_args(f"if flag:\n    {field} = 'a'", f"os.system({field})")) == {SHELL}
+
+
+def test_input_written_past_the_followed_fields_is_not_lost():
+    fields = "\n".join(f"job.f{i} = 'a'" for i in range(100))
+    body = f"job = Args()\n{fields}\njob.last = args.name"
+    assert rules_of(on_args(body, "os.system(job.last)")) == {SHELL}
 
 
 @pytest.mark.parametrize(
