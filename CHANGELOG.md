@@ -17,6 +17,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — versioning:
 - A file that cannot be read no longer stops the scan. The report is written and names it, and
   the exit code stays 2. This now includes Python files that do not compile, which were
   skipped silently. The body of a `SKILL.md` with a broken header is still checked.
+- `--online`: any HTTP status now means the endpoint is reachable. A 401 or a 500 used to be
+  reported as `MCP-unreachable-diagnostic`.
+- `--online`: a registry record without a version gives a note instead of nothing.
 
 ### Fixed
 - An unexpected exception exits with code 2, not 1 ("findings present").
@@ -30,14 +33,23 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — versioning:
   `catalog:`.
 - `MCP-header-secret`: `${input:x}`, `${env:X}`, `${X:-}` and `<YOUR_TOKEN>` are not secrets. A
   known token format next to a placeholder is now reported.
-- `MCP-insecure-transport`: silent for loopback addresses; a malformed URL no longer stops the scan.
+- `MCP-insecure-transport`: silent for loopback addresses.
 - `MCP-remote-no-auth`: the message says that authentication is not declared, not that it is missing.
+- A malformed URL in a scanned file, or an unexpected answer from an MCP endpoint or a package
+  registry, no longer stops the scan. The report is written, and a check that could not be
+  done is a note.
+- `--online`: the probe no longer reads the response body, so an SSE endpoint is reachable
+  instead of timing out.
+- `--online`: each URL has a total time limit (30 s, after at most 10 s of name resolution),
+  and the probe tries at most 4 addresses per host.
 
 ### Security
 - `--online`: the reachability probe used to check only the address of the URL found in the
   scanned file. It now refuses to follow redirects (a redirect counts as reachable), and it
   connects to the address it has checked instead of resolving the host a second time.
   TLS certificates are still verified against the hostname.
+- `--online`: the probe also refuses site-local and multicast addresses, and IPv6 addresses
+  that embed a non-public IPv4 (NAT64, IPv4-compatible, IPv4-translated, ISATAP).
 
 ## [0.2.0] - 2026-11-09
 ### Added

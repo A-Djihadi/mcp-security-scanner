@@ -94,6 +94,7 @@ def net(monkeypatch):
     real_connect = socket.create_connection
 
     def getaddrinfo(host, port, *args, **kwargs):
+        host.encode("idna")  # as the real one does, raising UnicodeError
         return [
             (socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port or 0))
             for ip in fake.resolve(host)

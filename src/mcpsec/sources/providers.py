@@ -9,20 +9,40 @@ marked "to verify" and pinned by the test fixtures in ``tests/``.
 
 from __future__ import annotations
 
+from typing import Any
 from urllib.parse import quote
 
 from ._http import (
     DEFAULT_ATTEMPTS,
+    DEFAULT_MAX_SECONDS,
     DEFAULT_TIMEOUT,
     DataUnavailable,
     _HttpClient,
     public_addresses,
+    run_bounded,
 )
 
 # Endpoints — exact host/paths are "to verify" against the live services.
 OSV_BASE = "https://api.osv.dev"  # to verify
 PYPI_JSON_BASE = "https://pypi.org/pypi"  # PyPI JSON API — to verify
 NPM_REGISTRY = "https://registry.npmjs.org"  # npm registry — to verify
+
+
+def _path_segment(value: Any, safe: str = "/") -> str:
+    """Percent-encode a name from a scanned file or a registry answer."""
+    try:
+        return quote(value, safe=safe)
+    except (TypeError, ValueError) as exc:  # not a string, or a lone surrogate
+        raise DataUnavailable(f"unusable name {value!r}", kind="invalid") from exc
+
+
+def _version(data: Any, section: str, key: str) -> str:
+    """``data[section][key]``; a record without it says nothing about the version."""
+    record = data.get(section) if isinstance(data, dict) else None
+    version = record.get(key) if isinstance(record, dict) else None
+    if not isinstance(version, str):
+        raise DataUnavailable(f"registry record has no {section}.{key}", kind="malformed")
+    return version
 
 
 class PyPIProvider:
@@ -41,12 +61,10 @@ class PyPIProvider:
 
     def latest_version(self, name: str) -> str | None:
         """Return the latest version, or ``None`` when the package is unknown (404)."""
-        data = self._client.get_json(f"{PYPI_JSON_BASE}/{quote(name)}/json")
+        data = self._client.get_json(f"{PYPI_JSON_BASE}/{_path_segment(name)}/json")
         if data is None:
             return None
-        info = data.get("info") if isinstance(data, dict) else {}
-        version = info.get("version")  # to verify: latest-version field
-        return version if isinstance(version, str) else None
+        return _version(data, "info", "version")  # to verify: latest-version field
 
 
 class NpmProvider:
@@ -66,12 +84,10 @@ class NpmProvider:
     def latest_version(self, name: str) -> str | None:
         """Return the latest version, or ``None`` when the package is unknown (404)."""
         # Scoped names (``@scope/pkg``) encode their ``/`` as ``%2F`` — to verify.
-        data = self._client.get_json(f"{NPM_REGISTRY}/{quote(name, safe='@')}")
+        data = self._client.get_json(f"{NPM_REGISTRY}/{_path_segment(name, safe='@')}")
         if data is None:
             return None
-        dist_tags = data.get("dist-tags") if isinstance(data, dict) else {}
-        latest = dist_tags.get("latest")  # to verify: latest-version field
-        return latest if isinstance(latest, str) else None
+        return _version(data, "dist-tags", "latest")  # to verify: latest-version field
 
 
 class OSVProvider:
@@ -140,7 +156,7 @@ class OSVProvider:
 
     def get_vuln(self, vuln_id: str) -> dict | None:
         """``GET /v1/vulns/{id}``; ``None`` on 404, ``DataUnavailable`` otherwise."""
-        data = self._client.get_json(f"{OSV_BASE}/v1/vulns/{quote(vuln_id)}")
+        data = self._client.get_json(f"{OSV_BASE}/v1/vulns/{_path_segment(vuln_id)}")
         if data is None:
             return None
         if not isinstance(data, dict):
@@ -154,8 +170,9 @@ class ReachabilityProvider:
     """HTTP/SSE reachability probe for remote MCP server URLs.
 
     The exact SSE handshake for streamable endpoints is "to verify"; this
-    implementation performs a bounded HTTP GET and treats any response (including
-    404) as the endpoint being reachable.
+    implementation performs a bounded HTTP GET and treats any HTTP status
+    (including 401 and 404) as the endpoint being reachable. It never reads the
+    body.
     """
 
     def __init__(
@@ -164,21 +181,23 @@ class ReachabilityProvider:
         client: _HttpClient | None = None,
         timeout: float = DEFAULT_TIMEOUT,
         max_attempts: int = DEFAULT_ATTEMPTS,
+        max_seconds: float = DEFAULT_MAX_SECONDS,
     ) -> None:
+        self._timeout = timeout
         self._client = client or _HttpClient(
-            timeout=timeout, max_attempts=max_attempts
+            timeout=timeout, max_attempts=max_attempts, max_seconds=max_seconds
         )
 
     def probe(self, url: str) -> str:
         """Return ``"reachable"`` or ``"unreachable"``.
 
         A connection refusal is a definite ``"unreachable"``; any other failure
-        (timeout, DNS, malformed URL) raises ``DataUnavailable`` because the
+        (timeout, DNS, malformed URL, not HTTP) raises ``DataUnavailable`` because the
         outcome cannot be determined. A redirect is an answer, so the endpoint is
         ``"reachable"``; it is not followed, because its target is chosen by the
         remote server.
         """
-        addresses = public_addresses(url)
+        addresses = run_bounded(self._timeout, url, public_addresses, url)
         if not addresses:
             raise DataUnavailable(
                 f"not probed: {url} is not a public address (loopback, private, "
@@ -191,7 +210,7 @@ class ReachabilityProvider:
         except DataUnavailable as exc:
             if exc.kind == "refused":
                 return "unreachable"
-            if exc.kind == "redirect":
+            if exc.kind in ("redirect", "http"):
                 return "reachable"
             raise
 
