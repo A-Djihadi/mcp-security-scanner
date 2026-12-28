@@ -8,6 +8,7 @@ stays SARIF-agnostic (ADR-0004).
 from __future__ import annotations
 
 import json
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
@@ -92,6 +93,7 @@ class SARIFWriter:
         }
 
         results = []
+        seen: Counter[str] = Counter()
         for finding in findings:
             result = {
                 "ruleId": finding.rule_id,
@@ -101,6 +103,13 @@ class SARIFWriter:
                 "locations": [self._location(finding.location)],
                 "partialFingerprints": {"primary": finding.fingerprint},
             }
+            if finding.identity is not None:
+                # GitHub reads this one only, and computes it from the line when it is
+                # missing: every flaw of a dependency would be the same alert.
+                seen[finding.fingerprint] += 1
+                result["partialFingerprints"]["primaryLocationLineHash"] = (
+                    f"{finding.fingerprint}:{seen[finding.fingerprint]}"
+                )
             if getattr(known[finding.rule_id], "online", False):
                 result["properties"] = {"mode": "online"}
             if finding.properties:

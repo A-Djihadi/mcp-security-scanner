@@ -142,8 +142,9 @@ class OSVProvider:
         re-sent with ``page_token`` set; queries without a token are dropped from
         the follow-up request. See the fixtures in ``tests/``.
 
-        A page seen before, or more than ``OSV_MAX_PAGES``, raises
-        ``DataUnavailable``: a partial list would look like a complete one.
+        A page seen before, more than ``OSV_MAX_PAGES``, or an answer that does not
+        match the request raises ``DataUnavailable``: a partial list would look like a
+        complete one.
         """
         summaries: list[dict] = []
         active = list(queries)
@@ -157,17 +158,24 @@ class OSVProvider:
             seen.add(page)
             data = self.query_batch(active)
             results = data.get("results") if isinstance(data, dict) else None
-            if not isinstance(results, list):
+            if not isinstance(results, list) or len(results) != len(active):
                 raise DataUnavailable(
-                    "OSV.dev querybatch missing results", kind="malformed", host=OSV_HOST
+                    "OSV.dev querybatch does not answer every query",
+                    kind="malformed",
+                    host=OSV_HOST,
                 )
             next_queries: list[dict] = []
             for query, result in zip(active, results):
-                if not isinstance(result, dict):
-                    continue
-                vulns = result.get("vulns")
-                if isinstance(vulns, list):
-                    summaries.extend(v for v in vulns if isinstance(v, dict))
+                vulns = (result.get("vulns") or []) if isinstance(result, dict) else None
+                if not isinstance(vulns, list) or not all(
+                    isinstance(vuln, dict) and vuln.get("id") for vuln in vulns
+                ):
+                    raise DataUnavailable(
+                        "OSV.dev querybatch returned a malformed result",
+                        kind="malformed",
+                        host=OSV_HOST,
+                    )
+                summaries.extend(vulns)
                 token = result.get("next_page_token")
                 if token:
                     next_queries.append({**query, "page_token": token})

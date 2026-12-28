@@ -70,7 +70,8 @@ The canonical result object (independent of SARIF).
 | `level` | str | `error` \| `warning` \| `note`. |
 | `message` | str | human-readable, no formatting assumptions. |
 | `location` | `SourceLocation` | primary location. |
-| `fingerprint` | str | deterministic hash of `(rule_id, path, start_line, snippet)` — for CI baselines. |
+| `identity` | str\|null | what the finding is about, when one line may hold several of the same rule (known vulnerabilities). |
+| `fingerprint` | str | deterministic hash of `(rule_id, path, start_line, snippet)`, or `(rule_id, path, identity)` — for CI baselines. |
 
 ### RuleEngine
 

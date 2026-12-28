@@ -60,3 +60,42 @@ def test_endless_pagination_becomes_one_note(monkeypatch, tmp_path):
     (note,) = [r for r in results if r["ruleId"] == "DEP-known-vulnerability"]
     assert note["level"] == "note"
     assert "2 dependencies" in note["message"]["text"]
+
+
+INCOMPLETE = {
+    "nothing": [],
+    "one of two": [{}],
+    "too many": [{}, {}, {}],
+    "not an object": [{}, None],
+    "flaws that are not a list": [{}, {"vulns": "V-1"}],
+    "a flaw without a number": [{}, {"vulns": [{"modified": "x"}]}],
+}
+
+
+@pytest.mark.parametrize("results", INCOMPLETE.values(), ids=INCOMPLETE)
+def test_an_answer_that_does_not_match_the_request_is_unavailable(monkeypatch, results):
+    answer = json.dumps({"results": results}).encode()
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: io.BytesIO(answer))
+    with pytest.raises(DataUnavailable) as info:
+        OSVProvider().query_vulns([QUERY, QUERY])
+    assert info.value.kind == "malformed"
+
+
+@pytest.mark.parametrize("answer", [{}, {"vulns": []}, {"vulns": None}])
+def test_an_answer_without_flaw_is_an_answer(monkeypatch, answer):
+    body = json.dumps({"results": [answer]}).encode()
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: io.BytesIO(body))
+    assert OSVProvider().query_vulns([QUERY]) == []
+
+
+def test_a_short_answer_becomes_a_note(monkeypatch, tmp_path):
+    def urlopen(request, **kwargs):
+        osv = "querybatch" in request.full_url
+        return io.BytesIO(b'{"results": []}' if osv else b'{"info": {"version": "2.0.0"}}')
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    code, results = _scan(tmp_path, {"requirements.txt": "flask==2.0.0\n"})
+    assert code == 0
+    (note,) = [r for r in results if r["ruleId"] == "DEP-known-vulnerability"]
+    assert note["level"] == "note"
+    assert "not fully checked for known vulnerabilities" in note["message"]["text"]

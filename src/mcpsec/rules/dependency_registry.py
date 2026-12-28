@@ -163,25 +163,29 @@ class DEPOutdated:
 
 
 def _severity(record: dict) -> str | None:
-    """Extract a severity string from an OSV vulnerability record.
+    """The severity of an OSV record in words (``HIGH``), as its database rates it.
 
-    Prefers the ecosystem-specific severity (e.g. GHSA ``HIGH``); falls back to
-    the top-level CVSS score. Exact field names are "to verify" and pinned by the
-    test fixtures.
+    GHSA records give it in ``database_specific``, others may in ``ecosystem_specific``.
+    PYSEC records have none, at best a CVSS vector.
     """
     affected = record.get("affected")
-    if isinstance(affected, list):
-        for entry in affected:
-            if not isinstance(entry, dict):
-                continue
-            eco = entry.get("ecosystem_specific")
-            if isinstance(eco, dict) and eco.get("severity"):
-                return eco["severity"]
-    sev = record.get("severity")
-    if isinstance(sev, list) and sev:
-        first = sev[0]
-        if isinstance(first, dict) and first.get("score"):
-            return first["score"]
+    entries = affected if isinstance(affected, list) else []
+    places = [record.get("database_specific")]
+    places += [entry.get("ecosystem_specific") for entry in entries if isinstance(entry, dict)]
+    for place in places:
+        word = place.get("severity") if isinstance(place, dict) else None
+        if isinstance(word, str) and word.isalpha():
+            return word.upper()
+    return None
+
+
+def _cvss(record: dict) -> str | None:
+    """The first CVSS vector of an OSV record."""
+    ratings = record.get("severity")
+    for rating in ratings if isinstance(ratings, list) else []:
+        score = rating.get("score") if isinstance(rating, dict) else None
+        if isinstance(score, str) and score:
+            return score
     return None
 
 
@@ -235,6 +239,7 @@ class DEPKnownVulnerability:
             vuln_id = numbers[0] if numbers[0].startswith("GHSA-") else known[0]
             aliases = sorted(set(numbers) - {vuln_id})
             severity = next(filter(None, (_severity(records[n]) for n in known)), None)
+            cvss = next(filter(None, (_cvss(records[n]) for n in known)), None)
             also = f", also known as {', '.join(aliases)}" if aliases else ""
             findings.append(
                 Finding(
@@ -251,7 +256,9 @@ class DEPKnownVulnerability:
                         "vuln_id": vuln_id,
                         "aliases": aliases,
                         "severity": severity,
+                        "cvss": cvss,
                     },
+                    identity=f"{ecosystem}/{target.name.lower()}/{vuln_id}",
                 )
             )
             for number in numbers:
