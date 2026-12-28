@@ -423,7 +423,8 @@ class Walker:
             self._eval(decorator)
         index = self.program.index_of[id(node)]
         for name, value in self._defaults(node.args):
-            self._feed(index, name, value)
+            # No call gives it: like a variable of this function, it is not judged there.
+            self._feed(index, name, value, as_own(value))
 
     def _defaults(self, args: ast.arguments) -> list[tuple[str, Value]]:
         positional = [*args.posonlyargs, *args.args]
@@ -736,11 +737,12 @@ class Walker:
         if signature.kwarg is not None:
             self._feed(target.index, signature.kwarg.arg, Value((spread | other) & _CONTENT))
 
-    def _feed(self, index: int, param: str, value: Value) -> None:
+    def _feed(self, index: int, param: str, value: Value, seen: Value | None = None) -> None:
+        """``param`` may hold ``value``, which its function sees as ``seen``."""
         if value.mask & TAINT:
             self.program.states[self.function.index].feeds.add(index)
         if value != CLEAN:
-            self.program.feed(index, param, as_param(value))
+            self.program.feed(index, param, as_param(value) if seen is None else seen)
 
     def _mutate(self, func: ast.Attribute, node: ast.Call, args: list[Value], given: int) -> None:
         """``cmd.append(x)`` extends the known list; other methods make it unknown."""
