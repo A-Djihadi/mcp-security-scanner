@@ -92,6 +92,7 @@ class _State:
     params: Env = field(default_factory=dict)
     returns: Value = CLEAN
     variables: Env = field(default_factory=dict)  # at the end, for inner functions
+    left: Env = field(default_factory=dict)  # what inner functions write to its variables
     hits: list[Hit] = field(default_factory=list)
     callers: set[int] = field(default_factory=set)
     feeds: set[int] = field(default_factory=set)  # functions given a tainted argument
@@ -165,6 +166,10 @@ class Program:
         walker.run()
         state = self.states[function.index]
         state.hits = list(walker.hits.values())
+        index = function.index
+        while walker.left and (index := self.module.functions[index].parent):
+            if _learn(self.states[index].left, walker.left):
+                self._enqueue(index)
         returns = join(state.returns, walker.returns)
         if returns != state.returns:
             state.returns = returns

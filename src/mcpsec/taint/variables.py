@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Container
 
-from .values import Value, join
+from .values import CLEAN, TAINT, Value, join
 
 Env = dict[str, Value]
 
@@ -23,6 +23,7 @@ class Variables:
         self.now = values
         self.fields: dict[str, dict[str, None]] = {}  # ``a.b``, ``a.b.c`` written so far, by ``a``
         self._unwritten = unwritten
+        self.left: Env = {}  # what inner functions may give a variable, at any time
         self.written: list[str] = []  # every name given a value, in order
         self._before: list[dict[str, Value | None]] = []  # one per open branch
         self._watched: list[Env] = []  # every value given, joined; one per open watch
@@ -32,6 +33,11 @@ class Variables:
 
     def set(self, name: str, value: Value | None) -> None:
         """Give ``name`` a value. None: it is not a variable any more."""
+        if self.left and value is not None:
+            value = join(value, self.left.get(name, CLEAN))
+            if "." in name:  # the object that has this field may be another one
+                owner = self.left.get(name.partition(".")[0], CLEAN)
+                value = join(value, Value(owner.mask & TAINT))
         if self._before:
             self._before[-1].setdefault(name, self.now.get(name))
         if self._watched and value is not None:

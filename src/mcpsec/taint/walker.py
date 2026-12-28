@@ -122,9 +122,18 @@ class Walker:
         self._turns: dict[int, Env] = {}  # what the turns of each loop left, joined
         self._learned = False  # a loop left something new since the outermost one started
         self._in_finally = False
+        self._nonlocal: set[str] = set()
+        self.left: Env = {}  # what this function may write to the ones around it
+        self.env.left = program.states[self.function.index].left
+        for name in sorted(self.env.left, key=len):  # an object before its fields
+            self.env.set(name, self._known(name) or CLEAN)
 
     def run(self) -> None:
+        self.env.watch()  # it may stop, or be left, after any value
         self._body(self.function.node.body)
+        for name, value in self.env.unwatch().items():
+            if name.partition(".")[0] in self._nonlocal:
+                self.left[name] = as_own(value)
 
     # variables ---------------------------------------------------------------
 
@@ -245,6 +254,8 @@ class Walker:
                 self._definition(stmt)
             case ast.Global() | ast.Nonlocal():
                 self._shared.update(stmt.names)
+                if isinstance(stmt, ast.Nonlocal):
+                    self._nonlocal.update(stmt.names)
             case ast.ClassDef():
                 for node in (*stmt.decorator_list, *stmt.bases, *stmt.keywords):
                     self._part(node)
