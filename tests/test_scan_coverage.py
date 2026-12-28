@@ -428,9 +428,10 @@ def test_a_name_that_cannot_be_encoded_does_not_stop_the_scan(repo, capsys):
         }
     )
     code, out = _text(root, capsys)
-    assert code == 2
+    assert code == 1
     assert "MCP-shell-unrestricted" in out
-    assert "Could not be read: a/package.json" in out
+    assert "DEP-unpinned" in out  # the file with that name is read too
+    assert "Could not be read" not in out
 
 
 # --- Default format ----------------------------------------------------------------
