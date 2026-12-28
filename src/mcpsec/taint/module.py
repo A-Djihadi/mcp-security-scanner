@@ -10,7 +10,7 @@ from __future__ import annotations
 import ast
 from dataclasses import dataclass, field
 
-from .names import Names, dotted_name, last_name
+from .names import Names, dotted_name, last_name, names_a_request
 
 FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 
@@ -36,6 +36,17 @@ _SCALARS = frozenset({"int", "float", "bool"})
 _COLLECTIONS = frozenset({"list", "tuple", "set", "frozenset"})
 _TYPING = ("typing.", "typing_extensions.")
 _MAX_DEPTH = 8  # aliases of aliases
+
+_FUNCTIONS = frozenset({ast.FunctionDef, ast.AsyncFunctionDef})
+_BLOCKS = frozenset({ast.If, ast.Try, ast.With})
+#: Nodes the index learns something from.
+_NOTED = frozenset(
+    {
+        ast.AnnAssign, ast.Assign, ast.AsyncFor, ast.Attribute, ast.Call, ast.For, ast.Import,
+        ast.ImportFrom, ast.Name, ast.NamedExpr, ast.TypeAlias, ast.arg, ast.withitem,
+    }
+)
+_LEAVES = frozenset({ast.Load, ast.Store, ast.Del, ast.Constant})
 
 
 @dataclass
@@ -67,7 +78,8 @@ class Module:
     def __init__(self, tree: ast.Module) -> None:
         self.names = Names()
         self.functions = [Function(0, tree, 0)]
-        self.reads_params = False  # ``request.params`` appears somewhere
+        self._params: list[ast.expr] = []  # objects whose ``.params`` is read
+        self._requests: set[str] = set()  # names annotated with a request type
         self._local: dict[tuple[int, str], list[int]] = {}  # (scope, name) -> functions
         self._methods: dict[str, dict[str, list[int]]] = {}  # class -> name -> functions
         self._bases: dict[str, list[ast.expr]] = {}
@@ -80,6 +92,7 @@ class Module:
         self._callbacks: dict[int, ast.Call | None] = {}
         self._walk(tree)
         self._find_instances()
+        self.reads_params = any(self.is_request(node) for node in self._params)
         #: Tool handlers, with True when the framework validates their arguments.
         self.tools: dict[int, bool] = {}
         self._find_tools()
@@ -91,20 +104,27 @@ class Module:
         while stack:
             node, scope, owner = stack.pop()
             inner_owner = None
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            kind = type(node)
+            if kind in _FUNCTIONS:
                 scope = self._add_function(node, scope, owner)
-            elif isinstance(node, ast.ClassDef):
+            elif kind is ast.ClassDef:
                 self.names.bound.add(node.name)
                 self._methods.setdefault(node.name, {})
                 self._bases.setdefault(node.name, []).extend(node.bases)
                 inner_owner = node.name
-            elif owner is not None and isinstance(node, (ast.If, ast.Try, ast.With)):
+            elif owner is not None and kind in _BLOCKS:
                 inner_owner = owner  # ``if TYPE_CHECKING:`` in a class body
-            else:
+            elif kind in _NOTED:
                 self._note(node, scope)
             self.functions[scope].size += 1
-            children = list(ast.iter_child_nodes(node))
-            stack.extend((child, scope, inner_owner) for child in reversed(children))
+            for name in node._fields:  # ast.iter_child_nodes, without the operators
+                value = getattr(node, name, None)
+                if isinstance(value, list):
+                    for item in value:
+                        if isinstance(item, ast.AST):
+                            stack.append((item, scope, inner_owner))
+                elif isinstance(value, ast.AST) and type(value) not in _LEAVES:
+                    stack.append((value, scope, inner_owner))
 
     def _add_function(self, node: FunctionNode, scope: int, owner: str | None) -> int:
         args = node.args
@@ -131,7 +151,8 @@ class Module:
             if node.annotation is not None:
                 self._annotated.append((node.arg, node.annotation))
         elif isinstance(node, ast.Attribute):
-            self.reads_params |= node.attr == "params"
+            if node.attr == "params":
+                self._params.append(node.value)
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
             self.names.add_import(node)
         elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)):
@@ -155,9 +176,17 @@ class Module:
                 self._assigned.setdefault(name, []).append(node.value)
                 self._created.append((name, node.value, scope))
 
+    def is_request(self, node: ast.expr) -> bool:
+        """True when ``node.params`` is what a caller sent, not an own attribute."""
+        return names_a_request(node) or last_name(node) in self._requests
+
     # classes ----------------------------------------------------------------
 
     def _find_instances(self) -> None:
+        for name, annotation in self._annotated:
+            is_text = isinstance(annotation, ast.Constant) and isinstance(annotation.value, str)
+            if (annotation.value if is_text else last_name(annotation) or "").endswith("Request"):
+                self._requests.add(name)
         if not self._methods:
             return
         for name, annotation in self._annotated:

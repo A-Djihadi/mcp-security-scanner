@@ -37,15 +37,15 @@ EXEC_SINKS = frozenset(name for name, keyword in SHELL_SINKS.items() if keyword 
 #: Code-eval sinks, builtins.
 CODE_SINKS = frozenset({"eval", "exec", "compile"})
 
-#: SQL sinks, matched by the last name. True: nothing but a database has it.
-SQL_SINKS = {
-    "execute": False,
-    "executemany": True,
-    "executescript": True,
-    "exec_driver_sql": True,
-    "read_sql": True,
-    "read_sql_query": True,
-}
+#: SQL sinks, matched by the last name. Nothing but a database has these.
+#: ``execute`` alone may belong to anything: without a sign of a database, a warning.
+ONLY_DATABASES = frozenset(
+    {"executemany", "executescript", "exec_driver_sql", "read_sql", "read_sql_query"}
+)
+#: Usual names of the method that wraps ``execute``. A sink on a database only.
+QUERY_HELPERS = frozenset({"execute_query", "execute_sql", "run_query"})
+#: asyncpg. Too common a name: a sink only when the text reads as SQL.
+FETCHERS = frozenset({"fetch", "fetchrow", "fetchval"})
 SQL_KEYWORDS = ("sql", "query", "statement", "operation", "sql_script")
 
 #: Documented, versioned list of protections, each with the dangers it removes.
@@ -130,6 +130,12 @@ def dotted_name(node: ast.AST) -> str | None:
     return ".".join(reversed(parts))
 
 
+def names_a_request(node: ast.AST) -> bool:
+    """True for ``request``, ``ctx.tool_request`` and ``get_request()``."""
+    name = last_name(node.func if isinstance(node, ast.Call) else node)
+    return name is not None and not {"req", "request"}.isdisjoint(_words(name))
+
+
 def last_name(node: ast.AST) -> str | None:
     """``tool`` for ``tool``, ``mcp.tool`` and ``make().tool``."""
     if isinstance(node, ast.Attribute):
@@ -151,7 +157,12 @@ def names_a_database(node: ast.AST) -> bool:
 
 
 def _has_database_word(name: str) -> bool:
-    return any(word.lower() in _DATABASE_WORDS for word in _WORD.findall(name))
+    return not _DATABASE_WORDS.isdisjoint(_words(name))
+
+
+def _words(name: str) -> list[str]:
+    """``self.dbConn`` and ``db_conn`` -> ``db``, ``conn``."""
+    return [word.lower() for word in _WORD.findall(name)]
 
 
 class Names:

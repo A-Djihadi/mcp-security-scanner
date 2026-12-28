@@ -12,7 +12,7 @@ Taxonomy
 1. The parameters of an MCP tool handler: a function decorated with ``*.tool`` or
    ``*.call_tool``, or registered by a call (``mcp.add_tool(f)``, ``mcp.tool()(f)``).
    A parameter that FastMCP validates as a number or a listed value is not one.
-2. An attribute access on ``.params`` (``request.params["x"]``), ADR-0009.
+2. The ``.params`` of a request (``request.params["x"]``), ADR-0009.
 
 **Propagators** (``walker.py``): every expression passes on the taint of its parts,
 except booleans. Assignments and containers (``append``, ``d[k] = x``) keep it. A
@@ -53,11 +53,12 @@ _WORK_PER_NODE = 40
 _WORK_MINIMUM = 1_000_000
 
 
-#: No source of taint, or no sink, can be written without one of these words. Most
-#: files have none, and are not even parsed.
-_SOURCE_WORD = re.compile("tool|params")
+#: No tool, no source of taint and no sink can be written without one of these words.
+#: Most files have none, and are not even indexed.
+_TOOL_WORD = re.compile(r"\b(?:tool|call_tool|add_tool|from_function|FastMCP)\b")
+_SOURCE_WORD = re.compile(_TOOL_WORD.pattern + r"|\.[\s\\]*params\b")
 _SINK_WORD = re.compile(
-    "subprocess|system|popen|exec|eval|compile|read_sql|sqlalchemy|sqlmodel"
+    "subprocess|system|popen|exec|eval|compile|read_sql|sqlalchemy|sqlmodel|run_query|fetch"
 )
 
 
@@ -204,9 +205,10 @@ def _learn(known: Env, found: Env) -> bool:
 # --- Public API ----------------------------------------------------------------
 
 
-def count_tool_handlers(tree: ast.Module) -> int:
-    """Number of MCP tool handlers the analysis recognizes."""
-    return len(Module(tree).tools)
+def count_tool_handlers(source: str) -> int:
+    """Number of MCP tool handlers the analysis recognizes. Raises like ``ast.parse``."""
+    tree = ast.parse(source)
+    return len(Module(tree).tools) if _TOOL_WORD.search(source) else 0
 
 
 def analyze_python(source: str) -> list[TaintFinding]:

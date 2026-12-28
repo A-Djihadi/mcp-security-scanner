@@ -87,7 +87,7 @@ def _seconds(source: str) -> tuple[float, set[str]]:
 
 def test_long_chain_of_returns_is_followed_quickly():
     chain = "".join(f"def f{i}(r):\n    return f{i + 1}(r)\n" for i in range(1200))
-    chain += "def f1200(r):\n    return r.params['cmd']\ndef main(r):\n    os.system(f0(r))\n"
+    chain += "def f1200(req):\n    return req.params['cmd']\ndef main(r):\n    os.system(f0(r))\n"
     seconds, found = _seconds(chain)
     assert found == {SHELL}
     assert seconds < 5
@@ -302,7 +302,8 @@ def test_every_sink_has_a_word_that_starts_the_analysis():
     from mcpsec.taint import analyzer, names
 
     raw_text = [f"{module}.text" for module in ("sqlalchemy", "sqlmodel")]
-    for sink in (*names.SHELL_SINKS, *names.CODE_SINKS, *names.SQL_SINKS, *raw_text):
+    sql = names.ONLY_DATABASES | names.QUERY_HELPERS | names.FETCHERS | {"execute"}
+    for sink in (*names.SHELL_SINKS, *names.CODE_SINKS, *sql, *raw_text):
         assert analyzer._SINK_WORD.search(sink), sink
 
 
@@ -388,9 +389,7 @@ PLAIN = "def handler(name: str):\n    os.system(name)\n"
 )
 def test_a_tool_registered_by_a_call_is_a_source(source):
     assert rules_of(source) == {SHELL}
-    import ast
-
-    assert count_tool_handlers(ast.parse(IMPORTS + source)) == 1
+    assert count_tool_handlers(IMPORTS + source) == 1
 
 
 @cases(
@@ -569,3 +568,77 @@ def test_execute_defined_in_the_file_is_followed_not_guessed():
     box = "class Box:\n    def execute(self, c):\n        {0}\nbox = Box()\n"
     assert rules_of(box.format("print(c)") + tool("box.execute(name)")) == set()
     assert rules_of(box.format("os.system(c)") + tool("box.execute(name)")) == {SHELL}
+
+
+# --- request.params ---------------------------------------------------------------
+
+
+@cases(
+    ("request", "def go(request):\n    os.system(request.params['x'])"),
+    ("nested request", "def go(ctx):\n    os.system(ctx.request.params.name)"),
+    ("named after a request", "def go(tool_request):\n    os.system(tool_request.params.name)"),
+    ("typed as a request", "def go(r: CallToolRequest):\n    os.system(r.params.name)"),
+    ("returned request", "def go():\n    os.system(current_request().params['x'])"),
+)
+def test_params_of_a_request_are_a_source(source):
+    assert rules_of(source) == {SHELL}
+
+
+@cases(
+    ("own attribute", "class Plan:\n    def go(self):\n        db.execute(self.params)"),
+    ("other object", "def go(step):\n    os.system(step.params['x'])"),
+    ("signature", "def go(f):\n    os.system(inspect.signature(f).params)"),
+)
+def test_params_of_something_else_are_not_a_source(source):
+    assert rules_of(source) == set()
+
+
+# --- What follows a fixed inline script ----------------------------------------------
+
+
+@cases(
+    ("python -c", tool("subprocess.run(['python3', '-c', 'import sys', name])")),
+    ("sys.executable -c", "import sys\nCODE = 'print(1)'\n" + tool("subprocess.run([sys.executable, '-c', CODE, name])")),
+    ("git -c twice", "import shutil\n" + tool("git = shutil.which('git')\nsubprocess.run([git, '-c', 'a=b', '-c', 'c=d', 'clone', '--', name])")),
+    ("bash script", tool("subprocess.run(['bash', 'deploy.sh', name])")),
+    ("bash options and script", tool("subprocess.run(['bash', '-eo', 'pipefail', 'deploy.sh', name])")),
+    ("sh -c with a parameter", tool("subprocess.run(['sh', '-c', 'ls \"$1\"', '_', name])")),
+)
+def test_input_after_a_fixed_script_is_an_argument(source):
+    assert rules_of(source) == {ARGS}
+
+
+@cases(
+    ("second -e", tool("subprocess.run(['perl', '-e', 'a', '-e', name])")),
+    ("bash options then -c", tool("subprocess.run(['bash', '-o', 'pipefail', '-c', name])")),
+    ("bash -c then an option", tool("subprocess.run(['bash', '-c', '-l', name])")),
+    ("bash script chosen", tool("subprocess.run(['bash', '--norc', name])")),
+    ("cmd joins its words", tool("subprocess.run(['cmd', '/c', 'dir', name])")),
+    ("powershell joins its words", tool("subprocess.run(['pwsh', '-Command', 'ls', name])")),
+    ("ssh joins its words", tool("subprocess.run(['ssh', 'box', 'ls', name])")),
+    ("unknown flag before", tool("subprocess.run(['bash', FLAG, name])")),
+    ("docker exec sh -c", tool("subprocess.run(['docker', 'exec', 'box', 'sh', '-lc', name])")),
+)
+def test_input_that_is_the_script_stays_an_error(source):
+    assert rules_of(source) == {SHELL}
+
+
+# --- Query helpers of a database object -----------------------------------------------
+
+
+@cases(
+    ("execute_query", tool("await db.execute_query('select ' + name)")),
+    ("run_query, by its name", tool("await self.db_connection.run_query(name)")),
+    ("fetch, by its text", tool("await pool.fetch(f\"SELECT * FROM t WHERE n = '{name}'\")")),
+)
+def test_a_query_helper_of_a_database_is_an_error(source):
+    assert levels_of(source) == [(SQL, "error")]
+
+
+@cases(
+    ("fetch a page", tool("await session.fetch(name)")),
+    ("search service", tool("await search.run_query(name)")),
+    ("parameters", tool("await db.fetch('select * from t where n = $1', name)")),
+)
+def test_a_helper_that_may_not_take_sql_is_silent(source):
+    assert rules_of(source) == set()

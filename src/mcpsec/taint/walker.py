@@ -16,10 +16,12 @@ from .names import (
     ARGV_SINKS,
     BUILDER_METHODS,
     EXEC_SINKS,
+    FETCHERS,
+    ONLY_DATABASES,
+    QUERY_HELPERS,
     RAW_METHODS,
     SHELL_SINKS,
     SQL_KEYWORDS,
-    SQL_SINKS,
     dotted_name,
     names_a_database,
     reads_as_sql,
@@ -415,8 +417,8 @@ class Walker:
 
     def _attribute(self, node: ast.Attribute, value: Value) -> Value:
         """The attribute of an object that is worth ``value``."""
-        if node.attr == "params":
-            return SOURCE  # request.params
+        if node.attr == "params" and self.module.is_request(node.value):
+            return SOURCE
         if (key := _variable(node)) is not None and (stored := self._stored(key)) is not None:
             return stored
         return Value(value.mask & ~TABLE)
@@ -638,22 +640,23 @@ class Walker:
         if method and name in BUILDER_METHODS and not carries(receiver.mask | given, SQL):
             return Value(receiver.mask & ~TABLE | given | BUILT)
 
-        only_databases = SQL_SINKS.get(name)
-        if only_databases is None or not (method or only_databases):
-            return None
-        named = [(key, value) for key, value in keywords if key is not None or only_databases]
+        sure = name in ONLY_DATABASES
+        named = [(key, value) for key, value in keywords if key is not None or sure]
         query = _argument(args, named, SQL_KEYWORDS)
-        if carries(query.mask, SQL):
-            sure = (
-                only_databases
-                or receiver.mask & DATABASE
+        if not carries(query.mask, SQL):
+            return None
+        if method and (name == "execute" or name in QUERY_HELPERS):
+            sure = bool(
+                receiver.mask & DATABASE
                 or query.mask & SQL_TEXT
                 or names_a_database(node.func.value)
             )
-            if sure:
-                self._record(node, "FLOW-sql-injection", name)
-            else:
-                self._record(node, "FLOW-sql-injection", name, _UNSURE_MESSAGE, unsure=True)
+        elif method and name in FETCHERS:
+            sure = bool(query.mask & SQL_TEXT)
+        if sure:
+            self._record(node, "FLOW-sql-injection", name)
+        elif method and name == "execute":
+            self._record(node, "FLOW-sql-injection", name, _UNSURE_MESSAGE, unsure=True)
         return None
 
     def _record(
