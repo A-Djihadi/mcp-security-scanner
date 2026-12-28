@@ -22,16 +22,20 @@ Taxonomy
 * ``join`` (and any call whose argument is tainted),
 * indexing / attribute access (``tainted[0]``, ``tainted.attr``),
 * container literals (``[tainted]``, ``{"k": tainted}``),
-* function returns (a function whose return depends on its parameters or on a
-  source is recorded as *returning taint*; callers are tainted),
-* any unknown call with a tainted argument (over-approximation: an unrecognized
-  function is assumed to preserve taint — recall over precision).
+* function returns: a call is tainted when one of its arguments is, or when the
+  called function reads a source itself. A helper that merely returns its
+  parameter does not taint a call made with a constant (ADR-0012),
+* any call with a tainted argument (over-approximation: a function is assumed to
+  preserve taint — recall over precision).
 
 **Sinks** — where a tainted value is dangerous:
 
 * shell (``FLOW-shell-injection``, error): ``os.system``, ``os.popen``,
   ``subprocess.run``/``call``/``check_call``/``check_output``/``Popen``/
   ``getoutput``/``getstatusoutput`` — first positional argument (the command).
+* argument list (``FLOW-argument-injection``, warning): the same ``subprocess``
+  calls when it is certain that no shell starts and that the input does not pick
+  the program: ``["git", "clone", tainted]``. Any doubt stays a shell error.
 * SQL (``FLOW-sql-injection``, error): a ``.execute``/``.executemany`` method
   call — first positional argument (the query). A parameterized call
   ``execute(query, params)`` keeps the tainted value out of the query and does
@@ -51,6 +55,9 @@ from __future__ import annotations
 
 import ast
 from dataclasses import dataclass
+from itertools import product
+
+from .argv import Arg, Argv, runs_tainted_code
 
 # --- Taxonomy tables ---------------------------------------------------------
 
@@ -70,6 +77,28 @@ _SHELL_SINKS = frozenset(
         "subprocess.getstatusoutput",
     }
 )
+
+#: Shell sinks that take an argument list and start no shell by default.
+_ARGV_SINKS = frozenset(
+    {
+        "subprocess.run",
+        "subprocess.call",
+        "subprocess.check_call",
+        "subprocess.check_output",
+        "subprocess.Popen",
+    }
+)
+
+#: ``shell`` is the ninth positional parameter of ``subprocess.Popen``.
+_SHELL_POSITION = 8
+
+#: A tainted value about which nothing else is known.
+_UNKNOWN: Argv = (Arg(None, True),)
+
+#: Bounds on the argument lists tracked for one variable. Beyond them the value
+#: is unknown, so hostile code cannot make the analysis explode.
+_MAX_ARGVS = 16
+_MAX_ARGS = 256
 
 #: Code-eval sinks: builtins, so matched by bare name.
 _CODE_EVAL_SINKS = frozenset({"eval", "exec", "compile"})
@@ -91,9 +120,15 @@ SANITIZERS = frozenset(
 
 _MESSAGES = {
     "FLOW-shell-injection": 'possibly tainted value reaches shell sink "{sink}"',
+    "FLOW-argument-injection": (
+        'possibly tainted value is an argument of a fixed program started by "{sink}" '
+        "without a shell: not a shell injection, but the program may read it as an option"
+    ),
     "FLOW-sql-injection": 'possibly tainted value reaches SQL sink "{sink}"',
     "FLOW-code-eval": 'possibly tainted value reaches code-eval sink "{sink}"',
 }
+
+_PROGRAM_MESSAGE = 'possibly tainted value may choose the program or the code run by "{sink}"'
 
 
 @dataclass(frozen=True)
@@ -107,6 +142,7 @@ class TaintFinding:
     end_line: int
     end_column: int  # 1-based
     snippet: str | None
+    in_tool: bool = False  # found in the body of an MCP tool handler
 
 
 # --- Helpers -----------------------------------------------------------------
@@ -150,6 +186,20 @@ def _is_tool_handler(func: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     return any(_decorator_name(dec) == "tool" for dec in func.decorator_list)
 
 
+def _may_use_shell(call: ast.Call) -> bool:
+    """False only when it is certain that no shell starts."""
+    if len(call.args) > _SHELL_POSITION or any(isinstance(a, ast.Starred) for a in call.args):
+        return True
+    for keyword in call.keywords:
+        if keyword.arg is None or keyword.arg == "executable":
+            return True  # **options may hide shell=True; executable replaces argv[0]
+        if keyword.arg == "shell" and not (
+            isinstance(keyword.value, ast.Constant) and not keyword.value.value
+        ):
+            return True
+    return False
+
+
 def _collect_functions(tree: ast.Module) -> dict[str, ast.FunctionDef | ast.AsyncFunctionDef]:
     funcs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
     for node in ast.walk(tree):
@@ -170,12 +220,23 @@ class _TaintAnalyzer:
         self.findings: list[TaintFinding] = []
         self.lines: list[str] = []
         self.return_tainted = False
+        self.in_tool = False
+        #: Argument lists each variable may hold, over every assignment seen.
+        self.argvs: dict[str, frozenset[Argv]] = {}
+        # Verdicts for the current statement: an argument list is looked at twice
+        # (taint, then shape), and nested calls would double the work each time.
+        self._seen: dict[int, bool] = {}
 
     # expression taint ------------------------------------------------------
 
     def _taint_expr(self, node: ast.AST | None) -> bool:
         if node is None:
             return False
+        if id(node) not in self._seen:
+            self._seen[id(node)] = self._compute_taint(node)
+        return self._seen[id(node)]
+
+    def _compute_taint(self, node: ast.AST) -> bool:
         if isinstance(node, ast.Name):
             return node.id in self.tainted
         if isinstance(node, ast.Constant):
@@ -246,13 +307,24 @@ class _TaintAnalyzer:
             return
         if dotted in _SHELL_SINKS:
             if arg_taints and arg_taints[0]:
-                self._record("FLOW-shell-injection", dotted, node)
+                self._record_command(node, dotted)
             return
         if (isinstance(node.func, ast.Attribute) and node.func.attr in _SQL_SINKS
                 and arg_taints and arg_taints[0]):
             self._record("FLOW-sql-injection", node.func.attr, node)
 
-    def _record(self, rule_id: str, sink_name: str, node: ast.AST) -> None:
+    def _record_command(self, node: ast.Call, dotted: str) -> None:
+        """A tainted command: shell, program chosen by the input, or mere argument."""
+        if dotted not in _ARGV_SINKS or _may_use_shell(node):
+            self._record("FLOW-shell-injection", dotted, node)
+        elif any(runs_tainted_code(a) for a in self._argvs_of(node.args[0]) or {_UNKNOWN}):
+            self._record("FLOW-shell-injection", dotted, node, _PROGRAM_MESSAGE)
+        else:
+            self._record("FLOW-argument-injection", dotted, node)
+
+    def _record(
+        self, rule_id: str, sink_name: str, node: ast.AST, message: str | None = None
+    ) -> None:
         line = getattr(node, "lineno", 1)
         col = getattr(node, "col_offset", 0) + 1
         end_line = getattr(node, "end_lineno", line)
@@ -261,14 +333,88 @@ class _TaintAnalyzer:
         self.findings.append(
             TaintFinding(
                 rule_id=rule_id,
-                message=_MESSAGES[rule_id].format(sink=sink_name),
+                message=(message or _MESSAGES[rule_id]).format(sink=sink_name),
                 line=line,
                 column=col,
                 end_line=end_line,
                 end_column=end_col,
                 snippet=snippet,
+                in_tool=self.in_tool,
             )
         )
+
+    # argument lists --------------------------------------------------------
+
+    def _argvs_of(self, node: ast.expr) -> frozenset[Argv] | None:
+        """The argument lists ``node`` may evaluate to; None if it is not a list."""
+        if isinstance(node, ast.Name):
+            return self.argvs.get(node.id)
+        if isinstance(node, (ast.List, ast.Tuple)):
+            return self._concat([self._element(elt) for elt in node.elts])
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            sides = [self._argvs_of(node.left), self._argvs_of(node.right)]
+            if sides == [None, None]:
+                return None
+            return self._concat(
+                [
+                    known if known is not None else frozenset({(Arg(None, self._taint_expr(side)),)})
+                    for known, side in zip(sides, (node.left, node.right))
+                ]
+            )
+        if isinstance(node, ast.IfExp):
+            body, orelse = self._argvs_of(node.body), self._argvs_of(node.orelse)
+            if body is None or orelse is None:
+                return None
+            return body | orelse
+        return None
+
+    def _element(self, elt: ast.expr) -> frozenset[Argv]:
+        if isinstance(elt, ast.Starred):
+            spread = self._argvs_of(elt.value)
+            if spread is not None:
+                return spread
+        text = elt.value if isinstance(elt, ast.Constant) and isinstance(elt.value, str) else None
+        return frozenset({(Arg(text, self._taint_expr(elt)),)})
+
+    @staticmethod
+    def _concat(parts: list[frozenset[Argv]]) -> frozenset[Argv]:
+        total: frozenset[Argv] = frozenset({()})
+        for part in parts:
+            total = frozenset(left + right for left, right in product(total, part))
+            if len(total) > _MAX_ARGVS or any(len(argv) > _MAX_ARGS for argv in total):
+                return frozenset({_UNKNOWN})
+        return total
+
+    def _remember(self, name: str, argvs: frozenset[Argv] | None) -> None:
+        """Add what ``name`` may hold. Earlier values stay: a branch may keep them."""
+        before = self.argvs.get(name)
+        if before is None:
+            before = frozenset({_UNKNOWN}) if name in self.tainted else frozenset()
+        merged = before | (argvs if argvs is not None else {_UNKNOWN})
+        self.argvs[name] = merged if len(merged) <= _MAX_ARGVS else frozenset({_UNKNOWN})
+
+    def _track_mutation(self, call: ast.expr) -> None:
+        """``cmd.append(x)`` extends the known list; other methods make it unknown."""
+        if not (
+            isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Attribute)
+            and isinstance(call.func.value, ast.Name)
+            and call.func.value.id in self.argvs
+        ):
+            return
+        name, method = call.func.value.id, call.func.attr
+        if method == "append" and len(call.args) == 1:
+            self._remember(name, self._concat([self.argvs[name], self._element(call.args[0])]))
+        elif method == "extend" and len(call.args) == 1:
+            self._extend(name, call.args[0])
+        else:
+            self._remember(name, None)
+
+    def _extend(self, name: str, value: ast.expr) -> None:
+        added = self._argvs_of(value)
+        if added is None:
+            added = frozenset({(Arg(None, self._taint_expr(value)),)})
+        self._remember(name, self._concat([self.argvs[name], added]))
 
     # statements ------------------------------------------------------------
 
@@ -277,27 +423,33 @@ class _TaintAnalyzer:
             self._visit_stmt(stmt)
 
     def _visit_stmt(self, stmt: ast.stmt) -> None:
+        self._seen.clear()
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             return  # analyzed separately (or out of scope)
 
         if isinstance(stmt, ast.Assign):
-            if self._taint_expr(stmt.value):
-                for target in stmt.targets:
-                    self._assign_target(target)
+            for target in stmt.targets:
+                self._assign(target, stmt.value)
             return
 
         if isinstance(stmt, ast.AnnAssign):
-            if stmt.value is not None and self._taint_expr(stmt.value):
-                self._assign_target(stmt.target)
+            if stmt.value is not None:
+                self._assign(stmt.target, stmt.value)
             return
 
         if isinstance(stmt, ast.AugAssign):
-            if self._taint_expr(stmt.value):
+            tainted = self._taint_expr(stmt.value)
+            if isinstance(stmt.target, ast.Name) and stmt.target.id in self.argvs:
+                self._extend(stmt.target.id, stmt.value)
+                if tainted:
+                    self.tainted.add(stmt.target.id)
+            elif tainted:
                 self._assign_target(stmt.target)
             return
 
         if isinstance(stmt, ast.Expr):
             self._taint_expr(stmt.value)
+            self._track_mutation(stmt.value)
             return
 
         if isinstance(stmt, ast.Return):
@@ -347,8 +499,22 @@ class _TaintAnalyzer:
         # Import/ImportFrom/Pass/Global/Nonlocal/Delete/Raise/Break/Continue/
         # Match/TypeAlias and anything else: no taint effect.
 
+    def _assign(self, target: ast.expr, value: ast.expr) -> None:
+        tainted = self._taint_expr(value)
+        argvs = self._argvs_of(value)
+        if isinstance(target, ast.Name) and argvs is not None:
+            self._remember(target.id, argvs)
+            if tainted:
+                self.tainted.add(target.id)
+        elif isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name):
+            if target.value.id in self.argvs:  # cmd[0] = ...
+                self._remember(target.value.id, None)
+        elif tainted:
+            self._assign_target(target)
+
     def _assign_target(self, target: ast.AST) -> None:
         if isinstance(target, ast.Name):
+            self._remember(target.id, None)
             self.tainted.add(target.id)
         elif isinstance(target, (ast.Tuple, ast.List)):
             for elt in target.elts:
@@ -361,7 +527,11 @@ class _TaintAnalyzer:
 def _compute_returns_taint(
     funcs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
 ) -> frozenset[str]:
-    """Names of functions whose return value can be tainted (params or source)."""
+    """Names of functions that return taint whatever they are called with.
+
+    Parameters start clean: a function that only passes its parameter through is
+    tainted by its argument, which ``_taint_call`` checks at each call (ADR-0012).
+    """
     returns: set[str] = set()
     changed = True
     while changed:
@@ -370,7 +540,6 @@ def _compute_returns_taint(
             if name in returns:
                 continue
             analyzer = _TaintAnalyzer(frozenset(returns))
-            analyzer.tainted = set(_param_names(func))
             analyzer.visit_body(func.body)
             if analyzer.return_tainted:
                 returns.add(name)
@@ -404,8 +573,12 @@ def analyze_python(source: str) -> list[TaintFinding]:
         func = funcs[name]
         analyzer = _TaintAnalyzer(returns_taint)
         analyzer.lines = lines
+        params = set(_param_names(func))
+        # Module-level lists (``BASE = ["bash", "-c"]``) are visible in functions.
+        analyzer.argvs = {k: v for k, v in module_analyzer.argvs.items() if k not in params}
         if name in tool_handlers:
-            analyzer.tainted = set(_param_names(func))
+            analyzer.tainted = params
+            analyzer.in_tool = True
         analyzer.visit_body(func.body)
         findings.extend(analyzer.findings)
 
