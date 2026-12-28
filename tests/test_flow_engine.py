@@ -108,6 +108,12 @@ def test_two_calls_per_function_do_not_explode():
     assert seconds < 5
 
 
+def test_long_chain_of_methods_is_read_once():
+    seconds, found = _seconds(tool("os.system(name" + ".strip()" * 60 + ")"))
+    assert found == {SHELL}
+    assert seconds < 2
+
+
 def test_list_growing_through_recursion_ends():
     source = "def grow(cmd):\n    subprocess.run(cmd)\n    grow(cmd + ['-v'])\n    grow(['nice'] + cmd)\n"
     seconds, found = _seconds(source + tool("grow(['ping', name])"))
@@ -290,6 +296,14 @@ def test_enumerate_keeps_the_value_tainted():
 # --- The dangerous call is in another function of the file ------------------------
 
 RUN = "def run(label, cmd='ls'):\n    return subprocess.run(cmd, shell=True)\n"
+
+
+def test_every_sink_has_a_word_that_starts_the_analysis():
+    from mcpsec.taint import analyzer, names
+
+    raw_text = [f"{module}.text" for module in ("sqlalchemy", "sqlmodel")]
+    for sink in (*names.SHELL_SINKS, *names.CODE_SINKS, *names.SQL_SINKS, *raw_text):
+        assert analyzer._SINK_WORD.search(sink), sink
 
 
 @cases(

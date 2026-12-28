@@ -372,7 +372,7 @@ class Walker:
                     return value
                 return Value(DATABASE) if self.names.is_database(node.id) else CLEAN
             case ast.Attribute():
-                return self._attribute(node)
+                return self._attribute(node, self._eval(node.value))
             case ast.Call():
                 return self._call(node)
             case ast.BinOp():
@@ -413,8 +413,8 @@ class Walker:
             case _:
                 return self._parts(node)
 
-    def _attribute(self, node: ast.Attribute) -> Value:
-        value = self._eval(node.value)
+    def _attribute(self, node: ast.Attribute, value: Value) -> Value:
+        """The attribute of an object that is worth ``value``."""
         if node.attr == "params":
             return SOURCE  # request.params
         if (key := _variable(node)) is not None and (stored := self._stored(key)) is not None:
@@ -490,8 +490,12 @@ class Walker:
             return self._call(inner)
 
         func = node.func
-        receiver = self._eval(func.value) if isinstance(func, ast.Attribute) else CLEAN
-        callee = self._eval(func)
+        receiver = CLEAN
+        if isinstance(func, ast.Attribute):  # read once: chains would double the work
+            receiver = self._eval(func.value)
+            callee = self._attribute(func, receiver)
+        else:
+            callee = self._eval(func)
         args = [self._eval(arg) for arg in node.args]
         keywords = [(keyword.arg, self._eval(keyword.value)) for keyword in node.keywords]
         given = _union([*args, *(value for _, value in keywords)]) & _CONTENT

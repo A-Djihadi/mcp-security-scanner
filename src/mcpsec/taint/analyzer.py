@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import ast
 import heapq
+import re
 from dataclasses import dataclass, field
 from functools import lru_cache
 
@@ -50,6 +51,14 @@ from .walker import Env, Hit, Walker
 #: Work allowed per file, in visited nodes. Real files stay far below it.
 _WORK_PER_NODE = 40
 _WORK_MINIMUM = 1_000_000
+
+
+#: No source of taint, or no sink, can be written without one of these words. Most
+#: files have none, and are not even parsed.
+_SOURCE_WORD = re.compile("tool|params")
+_SINK_WORD = re.compile(
+    "subprocess|system|popen|exec|eval|compile|read_sql|sqlalchemy|sqlmodel"
+)
 
 
 class AnalysisLimit(Exception):
@@ -208,8 +217,8 @@ def analyze_python(source: str) -> list[TaintFinding]:
 # One entry is enough: the engine runs every rule on a file before the next file.
 @lru_cache(maxsize=1)
 def _analyze(source: str) -> tuple[TaintFinding, ...]:
-    if "tool" not in source and "params" not in source:
-        return ()  # no source of taint can be written without one of these words
+    if _SOURCE_WORD.search(source) is None or _SINK_WORD.search(source) is None:
+        return ()
     try:
         tree = ast.parse(source)
     except (SyntaxError, ValueError):
