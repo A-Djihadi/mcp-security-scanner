@@ -105,7 +105,7 @@ printed only when everything was read. In SARIF, see `runs[0].properties.mcpsec.
 
 | Input | Rules |
 |-------|-------|
-| Python (`*.py`) | `FLOW-*`, from `request.params` and the parameters of MCP tools: functions decorated with `@….tool` or `@….call_tool`, or registered with `add_tool(f)` or `tool()(f)`. Parameters that FastMCP validates (`int`, `float`, `bool`, `Literal`) are trusted |
+| Python (`*.py`) | `FLOW-*`, from `request.params` and the parameters of MCP tools: functions decorated with `@….tool` or `@….call_tool`, or registered with `add_tool(f)` or `tool()(f)`. Also from the parameters of a resource address (`@….resource("log://{name}")`). A parameter whose validated type cannot hold a free text (number, date, `UUID`, `Enum` of the file) is trusted, and so is such a field of a pydantic model of the file |
 | JavaScript, TypeScript, Go, Rust, other languages | none: listed as not analyzed |
 | `mcp.json`, `.mcp.json`, `claude_desktop_config.json`, `mcpServers` in `package.json` | `MCP-*` |
 | `server.json` (MCP registry manifest) | `MCP-*` on `remotes`, declared headers and package command lines; `DEP-*` on npm and PyPI packages |
@@ -121,7 +121,7 @@ Known limits of the Python analysis:
 - Input is followed through the functions of one file. It is lost when it goes through another
   file, an attribute shared by two methods, or a table of handlers.
 - Not recognized: a dangerous function under another name (`run = os.system`), a lambda called
-  with the input, and libraries outside the tables (`paramiko`, `pexpect`, `os.exec*`, `os.spawn*`).
+  with the input, the arguments of an MCP prompt, and libraries outside the tables (`paramiko`, `pexpect`, `os.exec*`, `os.spawn*`).
 - Reported although it may be safe: input checked against a list of allowed values, or quoted
   inside a helper function.
 - A tool made to run the SQL or the command it receives is reported: the flow is real, and
@@ -165,7 +165,7 @@ A file that cannot be read never gives 0 or 1, whatever the findings: breaking t
 | `SKL-obfuscated-command` | warning | Shell command decodes a `base64` payload (`base64 -d` / `--decode`). |
 | `SKL-sql-concatenation` | error | SQL built by string concatenation/interpolation; parameterized `?` queries do not trigger. |
 | `DEP-unpinned` | warning | A direct dependency whose version spec is unpinned (`*`, `latest`, `^`, `~`, empty). A note when a lock file fixes it, unless the package is meant for `npx` or `uvx`. |
-| `DEP-known-vulnerability` | error | Declared version has a known vulnerability in OSV.dev (`--online`). One alert per flaw, with all its numbers (GHSA, CVE, PYSEC). |
+| `DEP-known-vulnerability` | error | Declared version has a known vulnerability in OSV.dev (`--online`). One alert per flaw, also in GitHub code scanning, with all its numbers (GHSA, CVE, PYSEC) and the severity given by the advisory (`HIGH`). The CVSS vector is in `properties.cvss`. |
 | `DEP-outdated` | warning | Declared version is behind the latest published one (`--online`). |
 | `DEP-unknown` | warning | Name closely resembles a popular package, a typosquat signal (`--online`). |
 | `SKL-semantic-malicious` | warning | Skill prose is semantically similar to a known-malicious reference (opt-in via `--semantic`). |

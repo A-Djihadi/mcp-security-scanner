@@ -18,6 +18,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — versioning:
 - `FLOW-*`: tools registered with `add_tool(f)` or `tool()(f)`; `args=` and other named
   arguments; `asyncio.create_subprocess_*`; functions run by `to_thread`, `run_in_executor`,
   `submit` or `partial`; `executescript`, `read_sql`, `execute_query`; SQLAlchemy `text()`.
+- `FLOW-*`: the parameters of a resource address (`@mcp.resource("log://{name}")`) are input.
 
 ### Changed
 - `scan` prints text when the output is a terminal. In a pipe or with `--output`, SARIF stays the
@@ -33,16 +34,23 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — versioning:
 - `--online`: a registry record without a version gives a note instead of nothing.
 - `DEP-known-vulnerability`: one alert per flaw. OSV.dev records linked by their aliases are grouped;
   the alert carries the GHSA number when there is one and lists the others, CVE included.
+- `DEP-known-vulnerability`: the severity is the word of the advisory (`HIGH`). The CVSS vector moves
+  to `properties.cvss`.
+- `DEP-known-vulnerability`: each flaw has its own fingerprint, `primaryLocationLineHash` included,
+  so GitHub shows one alert per flaw instead of one per line. It does not depend on the line nor on
+  the version. The fingerprints of the other rules do not change.
 - `--online`: a registry that gives no usable answer is reported in one note, with the number of
   dependencies that were not checked, instead of one note per dependency.
 
 ### Fixed
 - `FLOW-*`: a protection counts against its own danger only. `html.escape` no longer hides a shell
   or SQL injection, nor `shlex.quote` a SQL injection.
-- `FLOW-*`: silent for `int()`, `float()`, `len()`, `uuid.UUID()`, for tool parameters that FastMCP
-  validates as numbers or listed values, for queries built with SQLAlchemy, and for `.params` of
+- `FLOW-*`: silent for `int()`, `float()`, `len()`, `uuid.UUID()`, for tool parameters whose
+  type, validated by FastMCP, cannot hold a free text (numbers, dates, `UUID`, `Decimal`, `Enum` of
+  the file, such a field of a pydantic model of the file), for queries built with SQLAlchemy, and for `.params` of
   an object that is not a request.
 - Each Python file is analyzed once, not once per rule, and in time proportional to its size.
+- Python's warnings about the scanned code are no longer printed during a scan.
 - `server.json` without a name is read.
 - A name that cannot be encoded no longer stops the scan or the text report.
 - An unexpected exception exits with code 2, not 1 ("findings present").
@@ -68,7 +76,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — versioning:
 - `--online`: a network that drops packets no longer holds the scan for hours. A host that fails
   twice in a row is not contacted again, and a scan loses at most 5 minutes on failed requests.
   A registry that answers is still read to the end.
-- `--online`: a vulnerability list that never ends stops after 20 pages and gives a note.
+- `--online`: a vulnerability list that never ends stops after 20 pages and gives a note. An
+  answer that does not match the request gives a note too, instead of no vulnerability.
 
 ### Security
 - `--online`: the reachability probe used to check only the address of the URL found in the
