@@ -1,6 +1,7 @@
 # ADR-0012: Fewer false alarms — taint from arguments, argument lists, repository context
 
-**Status:** accepted. Amends [ADR-0009](0009-taint-flow-analysis.md).
+**Status:** accepted, amended by [ADR-0013](0013-flow-inside-a-file.md), which follows the first
+three misses listed below. Amends [ADR-0009](0009-taint-flow-analysis.md).
 
 ## Context
 

@@ -39,10 +39,10 @@ class RuleEngine:
 
     def run(self, targets: Iterable[Target]) -> list[Finding]:
         findings: list[Finding] = []
-        for rule in self._registry:
-            if rule.id in self._disabled:
-                continue
-            for target in targets:
+        rules = [rule for rule in self._registry if rule.id not in self._disabled]
+        # Every rule on one target before the next: the flow rules share its analysis.
+        for target in targets:
+            for rule in rules:
                 try:
                     findings.extend(_without_secrets(f, target) for f in rule.check(target))
                 except Exception as exc:  # noqa: BLE001 - hostile input must not hide the other files

@@ -1,0 +1,90 @@
+# ADR-0013: Follow input inside a file, and believe what the framework checks
+
+**Status:** accepted. Amends [ADR-0009](0009-taint-flow-analysis.md) and
+[ADR-0012](0012-fewer-false-alarms.md).
+
+## Context
+
+Tried on small MCP servers written for the purpose, the flow rules missed ordinary flaws
+(`return os.system(f"ping {host}") == 0`, a command built in one function and run in another)
+and reported standard safe code (`int(x)`, `n: int`, `insert(User).values(name=x)`). One file of
+1,200 small functions took 45 seconds.
+
+## Decision
+
+**Visit every node.** The walker passes on the taint of the parts of any node it has no special
+case for. A construct added to Python later is visited too. Only booleans are known to hold no text.
+
+**Follow branches.** Each branch is read apart and the results are merged. `x = int(x)` protects
+what follows; the same line in one branch only does not. A branch that returns or raises leaves
+nothing behind.
+
+**Follow arguments inside a file.** An argument given to a function, method or inner function of
+the same file taints the matching parameter there, with the shape of the argument list
+(`run(["git", "log", x])` stays a warning). The alert is on the dangerous call, once, however many
+tools reach it. What a function returns is still judged as in ADR-0012.
+
+**Bounded work.** A function is read again only when one of its parameters, a variable around it,
+or the result of a function it calls has changed. What is known only grows, so this ends. A budget
+proportional to the size of the file stops anything else: the file is then reported as not read,
+exit code 2. The four rules share one analysis.
+
+**One danger, one protection.** Taint is one bit per danger. `shlex.quote` clears the shell bit,
+`psycopg.sql.Identifier` the SQL bit, `int`, `float`, `bool`, `len` and `uuid.UUID` all of them.
+`html.escape` clears none. `ipaddress.ip_address` is not on the list: the zone of an IPv6 address
+accepts any text.
+
+**Believe the types that FastMCP checks.** The parameters of a `tool` typed `int`, `float`, `bool`
+or `Literal`, also inside `| None`, `Annotated` or a list, are not a source. Both implementations
+validate the arguments with pydantic before the call:
+
+- MCP Python SDK, `call_fn_with_arg_validation` calls `arg_model.model_validate` then the function
+  ([v1.25.0](https://github.com/modelcontextprotocol/python-sdk/blob/v1.25.0/src/mcp/server/fastmcp/utilities/func_metadata.py)),
+  and the same in
+  [v2.4.1](https://github.com/modelcontextprotocol/python-sdk/blob/v2.4.1/src/mcp/server/mcpserver/utilities/func_metadata.py);
+- FastMCP, `_validate_input` calls `type_adapter.validate_python`
+  ([v4.2.11](https://github.com/PrefectHQ/fastmcp/blob/v4.2.11/fastmcp_slim/fastmcp/tools/function_tool.py)).
+
+`SkipValidation` or a custom validator in `Annotated` cancels this. So does `call_tool`: the
+low-level server checks arguments against the JSON schema the author wrote, if there is one
+([v1.25.0](https://github.com/modelcontextprotocol/python-sdk/blob/v1.25.0/src/mcp/server/lowlevel/server.py)),
+not against Python annotations.
+
+**SQLAlchemy.** A query built by `select`, `insert`, `update` or `delete` binds the values given to
+its methods. `text()` and `literal_column()` take raw SQL: input there is an error by itself, in
+whatever it is placed.
+
+**`execute()` on an unknown object is a warning.** It is an error when something shows a database:
+the object comes from a database module, is named like one, or the text reads as SQL.
+`execute_query`, `run_query` and `execute_sql` count only on such an object, `fetch` only with SQL
+text.
+
+**`.params` of a request only.** `self.params` is not what a caller sent. Real servers showed this
+to be the first cause of false errors.
+
+## What we accept to miss
+
+- Input that goes through another file, an attribute shared by two methods, a global changed by
+  another function, or a table of handlers.
+- A dangerous function under another name (`run = os.system`, `getattr(os, "system")`), a
+  `partial` completed later, or a lambda called with the input.
+- Programs and libraries that are not in the tables (`paramiko`, `pexpect`, `os.exec*`,
+  `os.spawn*`).
+- `shlex.quote` is trusted wherever the result is placed, also as the name of the program.
+
+## What we accept to report wrongly
+
+- A protection inside a helper (`def q(v): return shlex.quote(v)`), and a check against a list of
+  allowed values (`if x not in ALLOWED: raise`).
+- A call to a function whose name was given to something else in the same scope.
+- A value read from a database with a parameterized query, then used to build another one.
+- A tool whose purpose is to run the SQL or the command it is given. The flow is real; whether it is
+  acceptable depends on who can call the tool.
+
+## Considered options
+
+- **Judge a call by what the function does with its parameters** (drop the taint when it is quoted
+  inside): rejected for now. The analysis does not see attributes shared between methods, so it
+  would silence real flows.
+- **Trust annotations everywhere**: rejected. Python does not check them; only the framework does,
+  and only on tools.

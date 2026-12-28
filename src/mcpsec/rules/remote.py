@@ -80,22 +80,28 @@ def _header_is_secret(name: str, value: str, declared_secret: bool = False) -> b
     return declared_secret or name.strip().lower() in _AUTH_HEADERS
 
 
-def _is_plaintext_http(url: str) -> bool:
-    """True when ``url`` sends plain HTTP to another machine."""
+# A host name without a domain. Not a number: ``http://134744072/`` is 8.8.8.8.
+_SHORT_NAME = re.compile(r"[a-z][a-z0-9_-]*", re.ASCII)
+
+
+def _plaintext_http_level(url: str) -> str | None:
+    """How serious it is that ``url`` sends plain HTTP to another machine, if it does."""
     if not url.strip().lower().startswith("http:"):
-        return False
+        return None
     try:
         host = urlsplit(url.strip()).hostname or ""
     except ValueError:
-        return True
+        return "error"
     if "\\" in url:
-        return True  # clients disagree on the host of http://a\\@b/
+        return "error"  # clients disagree on the host of http://a\\@b/
     if host == "localhost" or host.endswith(".localhost"):
-        return False
+        return None
+    if _SHORT_NAME.fullmatch(host):
+        return "warning"
     try:
-        return not ipaddress.ip_address(host).is_loopback
+        return None if ipaddress.ip_address(host).is_loopback else "error"
     except ValueError:
-        return True
+        return "error"
 
 
 def _has_auth_header(headers: dict) -> bool:
@@ -123,16 +129,20 @@ class MCPInsecureTransport:
         url = target.payload.get("url")
         if not isinstance(url, str) or not url:
             return []
-        if not _is_plaintext_http(url):
+        level = _plaintext_http_level(url)
+        if level is None:
             return []
         location = target.field_locations.get("url") or target.location
+        where = "" if level == self.level else (
+            "; the host has no domain, so it is probably on the local network"
+        )
         return [
             Finding(
                 rule_id=self.id,
-                level=self.level,
+                level=level,
                 message=(
                     f'server "{target.name}" uses plaintext HTTP transport '
-                    f'(url "{url}")'
+                    f'(url "{url}"){where}'
                 ),
                 location=location,
             )

@@ -79,8 +79,7 @@ def _build_parser() -> argparse.ArgumentParser:
     scan.add_argument(
         "--format",
         choices=("sarif", "text"),
-        default="sarif",
-        help="Output format (default: sarif).",
+        help="Output format (default: text on a terminal, sarif in a pipe or with --output).",
     )
     scan.add_argument(
         "--output",
@@ -218,13 +217,15 @@ def _collect(args: argparse.Namespace, root: Path):
     for rel in found.inputs:
         is_python = rel.name.endswith(".py")
         parser = python_parser if is_python else parsers[rel.name]
+        parsed = []
         try:
             parsed = parser.parse(root / rel)
+            context.annotate(parsed, rel)
             coverage.add_read("Python" if is_python else rel.name, rel.as_posix())
         except Exception as exc:  # noqa: BLE001 - one hostile file must not hide the others
             coverage.add_unreadable(rel.as_posix(), exc)
-            parsed = exc.targets if isinstance(exc, ParseError) else []
-        context.annotate(parsed, rel)
+            if isinstance(exc, ParseError):
+                parsed = exc.targets
         targets.extend(parsed)
         coverage.mcp_tools += sum(target.payload.get("tools", 0) for target in parsed)
 
@@ -245,7 +246,9 @@ def _run_scan(args: argparse.Namespace) -> int:
 
     findings, registry, coverage = _collect(args, root)
 
-    if args.format == "text":
+    # A person reads a terminal; a program reads a pipe or a file.
+    default = "text" if sys.stdout.isatty() and not args.output else "sarif"
+    if (args.format or default) == "text":
         content = format_report(findings, coverage)
     else:
         content = SARIFWriter().dumps(
@@ -268,7 +271,9 @@ def _emit(content: str, output: str | None) -> None:
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(content, encoding="utf-8", errors="backslashreplace")
     else:
-        sys.stdout.write(content)
+        # Names come from scanned files: some have no encoding for this terminal.
+        encoding = sys.stdout.encoding or "utf-8"
+        sys.stdout.write(content.encode(encoding, "backslashreplace").decode(encoding))
 
 
 def _run_triage(args: argparse.Namespace) -> int:

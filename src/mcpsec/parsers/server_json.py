@@ -7,8 +7,9 @@ Format: https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.
 * each entry of ``packages`` is a command line the client builds, plus a package
   resolved in a public registry.
 
-Other projects also call a file ``server.json``: without a ``name`` and a
-``remotes`` or ``packages`` list, the file is not a manifest and yields nothing.
+Other projects also call a file ``server.json``: without a ``remotes`` or
+``packages`` list, the file is not a manifest and yields nothing. A missing name
+is an error for the registry, not a reason to skip the addresses that follow.
 """
 
 from __future__ import annotations
@@ -33,8 +34,6 @@ class ServerJsonParser:
         text = read_text(path)
         root = _json_pos.parse(text)
         manifest = _Manifest(path, _json_pos.LineIndex(text), root)
-        if not manifest.name:
-            return []
         targets = [manifest.remote(node) for node in _objects(root, "remotes")]
         for node in _objects(root, "packages"):
             targets.extend(manifest.package(node))
@@ -45,7 +44,7 @@ class _Manifest:
     def __init__(self, path: Path, index: _json_pos.LineIndex, root: _json_pos.Node) -> None:
         self._path = path
         self._index = index
-        self.name = _string(root, "name")
+        self.name = _string(root, "name") or "(unnamed)"
 
     def remote(self, node: _json_pos.Node) -> Target:
         variables = _member(node, "variables")
@@ -143,7 +142,7 @@ class _Manifest:
         empty = {"command": None, "args": [], "env": {}, "cwd": None, "url": None, "type": None}
         return Target(
             kind=TargetKind.MCP_SERVER,
-            name=self.name or "",
+            name=self.name,
             location=self._at(node, snippet=self.name),
             payload={**empty, "headers": {}, **payload},
             field_locations=field_locations,

@@ -360,3 +360,26 @@ def test_plain_http_to_another_host_stays_an_error(scan, url):
     code, findings = scan(_remote(url))
     assert code == 1
     assert ("MCP-insecure-transport", "error") in _ids(findings)
+
+
+@pytest.mark.parametrize("url", ["http://intranet/mcp", "http://home-assistant:8123/api", "http://MCP_GATEWAY/"])
+def test_plain_http_to_a_name_without_a_domain_is_a_warning(scan, url):
+    code, findings = scan(_remote(url))
+    assert code == 0
+    assert ("MCP-insecure-transport", "warning") in _ids(findings)
+    assert "local network" in " ".join(f[3] for f in findings)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://134744072/",  # 8.8.8.8 written as one number
+        "http://0x08080808/",
+        "http://[2001:db8::1]/",
+        "http://intranet@example.com/",
+        "http://example\u3002com/",  # clients read this mark as a dot
+        "http:///mcp",
+    ],
+)
+def test_plain_http_to_an_address_without_a_dot_stays_an_error(scan, url):
+    assert ("MCP-insecure-transport", "error") in _ids(scan(_remote(url))[1])

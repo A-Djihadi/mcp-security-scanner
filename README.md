@@ -34,11 +34,11 @@ uv sync
 ## Usage
 
 ```bash
-# Scan a directory, write SARIF to a file (default format)
-uv run mcpsec scan . --output results.sarif
+# Read the report in the terminal
+uv run mcpsec scan .
 
-# Human-readable output
-uv run mcpsec scan . --format text
+# Write SARIF to a file
+uv run mcpsec scan . --output results.sarif
 
 # Only error-level findings
 uv run mcpsec scan . --severity error
@@ -60,7 +60,7 @@ uv run mcpsec scan . --online
 
 | Flag | Description |
 |------|-------------|
-| `--format sarif\|text` | Output format (default `sarif`). |
+| `--format sarif\|text` | Output format (default: `text` on a terminal, `sarif` in a pipe or with `--output`). |
 | `--output FILE` | Write output to `FILE` instead of stdout. |
 | `--severity error\|warning\|note` | Only report findings at/above this severity. |
 | `--rules IDS` | Comma-separated rule IDs to run; all others are disabled. |
@@ -105,7 +105,7 @@ printed only when everything was read. In SARIF, see `runs[0].properties.mcpsec.
 
 | Input | Rules |
 |-------|-------|
-| Python (`*.py`) | `FLOW-*`, from the parameters of functions decorated with `@….tool` or `@….call_tool`, and from `request.params` |
+| Python (`*.py`) | `FLOW-*`, from `request.params` and the parameters of MCP tools: functions decorated with `@….tool` or `@….call_tool`, or registered with `add_tool(f)` or `tool()(f)`. Parameters that FastMCP validates (`int`, `float`, `bool`, `Literal`) are trusted |
 | JavaScript, TypeScript, Go, Rust, other languages | none: listed as not analyzed |
 | `mcp.json`, `.mcp.json`, `claude_desktop_config.json`, `mcpServers` in `package.json` | `MCP-*` |
 | `server.json` (MCP registry manifest) | `MCP-*` on `remotes`, declared headers and package command lines; `DEP-*` on npm and PyPI packages |
@@ -116,10 +116,20 @@ printed only when everything was read. In SARIF, see `runs[0].properties.mcpsec.
 | `node_modules`, virtual environments, caches, `.git` | skipped, not listed |
 | `dist`, `build` | skipped, code and manifests listed as not analyzed |
 
-Known limits of the Python analysis: tools registered without a decorator, input passed to a
-sink inside another function or another file, and `asyncio.create_subprocess_*` are not
-followed. See [ADR-0009](docs/adr/0009-taint-flow-analysis.md) and
-[ADR-0012](docs/adr/0012-fewer-false-alarms.md).
+Known limits of the Python analysis:
+
+- Input is followed through the functions of one file. It is lost when it goes through another
+  file, an attribute shared by two methods, or a table of handlers.
+- Not recognized: a dangerous function under another name (`run = os.system`), a lambda called
+  with the input, and libraries outside the tables (`paramiko`, `pexpect`, `os.exec*`, `os.spawn*`).
+- Reported although it may be safe: input checked against a list of allowed values, or quoted
+  inside a helper function.
+- A tool made to run the SQL or the command it receives is reported: the flow is real, and
+  whether it is acceptable depends on who can call it.
+
+See [ADR-0009](docs/adr/0009-taint-flow-analysis.md),
+[ADR-0012](docs/adr/0012-fewer-false-alarms.md) and
+[ADR-0013](docs/adr/0013-flow-inside-a-file.md).
 
 ### Exit codes
 
@@ -140,14 +150,14 @@ A file that cannot be read never gives 0 or 1, whatever the findings: breaking t
 | `MCP-allow-all` | error | `args` contains `--allow-all` / `--allow-everything` / `-A`. |
 | `MCP-broad-network` | error | `--allow-net` with no host restriction (bare flag or empty value). |
 | `MCP-inline-code` | warning | Interpreter runs code passed on the command line (`python -c`, `node -e`, `ruby -e`, `perl -e`, `php -r`). |
-| `MCP-insecure-transport` | error | Remote MCP server uses plaintext `http://` (this machine excepted). |
+| `MCP-insecure-transport` | error | Remote MCP server uses plaintext `http://` (this machine excepted). A warning when the host has no domain (`http://intranet/`). |
 | `MCP-header-secret` | warning | A secret is stored inline in a remote server's `headers`. Placeholders such as `${input:token}` or `<YOUR_TOKEN>` are ignored. |
 | `MCP-remote-no-auth` | note | The configuration of a remote server declares no authentication. To verify, not a flaw: OAuth needs no declaration. |
 | `MCP-parse-ambiguous` | note | Server command cannot be statically resolved from the config. |
 | `MCP-unreachable` | note | Remote endpoint refused the connection (`--online`). |
 | `FLOW-shell-injection` | error | Tainted MCP tool input reaches a shell, or picks the program or code to run (Python taint analysis). |
 | `FLOW-argument-injection` | warning | Tainted input is an argument of a fixed program started without a shell. |
-| `FLOW-sql-injection` | error | Tainted input reaches a SQL query sink. |
+| `FLOW-sql-injection` | error | Tainted input reaches a SQL query sink. A warning when nothing shows that the object is a database. |
 | `FLOW-code-eval` | warning | Tainted input reaches `eval` / `exec` / `compile`. |
 | `MCP-broad-filesystem` | warning | `--allow-read` / `--allow-write` at a root-level path (`/`, `~`, `C:\`, `C:/`) or with no path. |
 | `SKL-shell-execution` | warning | Skill body invokes a shell with interpolated input (f-string / concatenation). |

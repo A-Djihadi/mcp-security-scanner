@@ -8,7 +8,6 @@ compile raises ``ParseError``: the rules would see nothing in it.
 
 from __future__ import annotations
 
-import ast
 import tokenize
 from pathlib import Path
 
@@ -25,7 +24,7 @@ class PythonSourceParser:
         try:
             with tokenize.open(path) as file:  # honours the BOM and the coding line
                 text = file.read()
-            tools = count_tool_handlers(ast.parse(text))
+            tools = count_tool_handlers(text)
         except (SyntaxError, ValueError, RecursionError, MemoryError) as exc:
             raise ParseError(f"not readable as Python: {exc}") from exc
         location = SourceLocation(path=normalize_path(path), start_line=1, start_column=1)
