@@ -16,6 +16,7 @@ import threading
 import pytest
 
 from mcpsec.sources import DataUnavailable, ReachabilityProvider
+from mcpsec.sources._http import _HttpClient
 
 HOST = "mcp.example.test"
 PUBLIC_IP = "93.184.216.34"
@@ -37,6 +38,10 @@ class _Server:
                     self.send_header(name, value)
                 self.send_header("Content-Length", "0")
                 self.end_headers()
+
+            def do_CONNECT(self):
+                outer.requests.append(self.path)
+                self.send_error(502)
 
             def log_message(self, *args):
                 pass
@@ -205,3 +210,23 @@ def test_configured_proxy_is_still_used(net, serve, monkeypatch):
 
     assert _probe(f"http://{HOST}/mcp") == "reachable"
     assert proxy.requests == [f"http://{HOST}/mcp"]
+
+
+def test_configured_https_proxy_is_still_used(net, serve, monkeypatch):
+    proxy = serve()
+    monkeypatch.setenv("https_proxy", proxy.url)
+    net.dns[HOST] = [[PUBLIC_IP]]
+
+    with pytest.raises(DataUnavailable, match="502"):  # the test proxy opens no tunnel
+        _probe(f"https://{HOST}/mcp")
+    assert proxy.requests == [f"{HOST}:443"]
+
+
+def test_cached_response_is_not_reused_for_another_destination(net, serve):
+    first, second = serve(), serve()
+    net.routes = {PUBLIC_IP: first.port, OTHER_PUBLIC_IP: second.port}
+    client = _HttpClient(timeout=5, max_attempts=1)
+
+    client.get(f"http://{HOST}/mcp", addresses=[PUBLIC_IP])
+    client.get(f"http://{HOST}/mcp", addresses=[OTHER_PUBLIC_IP])
+    assert (first.requests, second.requests) == (["/mcp"], ["/mcp"])

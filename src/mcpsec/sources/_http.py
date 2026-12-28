@@ -92,6 +92,7 @@ class _HttpClient:
             method,
             url,
             json.dumps(payload, sort_keys=True) if payload is not None else None,
+            tuple(addresses) if addresses is not None else None,
         )
         if key in self._cache:
             return self._cache[key]

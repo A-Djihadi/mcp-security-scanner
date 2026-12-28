@@ -4,8 +4,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — versioning:
 
 ## [Unreleased]
 ### Security
-- `--online`: the reachability probe checked only the address of the URL found in the
-  scanned file. It no longer follows redirects (a redirect counts as reachable), and it
+- `--online`: the reachability probe used to check only the address of the URL found in the
+  scanned file. It now refuses to follow redirects (a redirect counts as reachable), and it
   connects to the address it has checked instead of resolving the host a second time.
   TLS certificates are still verified against the hostname.
 
