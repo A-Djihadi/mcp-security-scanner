@@ -16,7 +16,7 @@ from ._http import (
     DEFAULT_TIMEOUT,
     DataUnavailable,
     _HttpClient,
-    is_public_destination,
+    public_addresses,
 )
 
 # Endpoints — exact host/paths are "to verify" against the live services.
@@ -174,20 +174,25 @@ class ReachabilityProvider:
 
         A connection refusal is a definite ``"unreachable"``; any other failure
         (timeout, DNS, malformed URL) raises ``DataUnavailable`` because the
-        outcome cannot be determined.
+        outcome cannot be determined. A redirect is an answer, so the endpoint is
+        ``"reachable"``; it is not followed, because its target is chosen by the
+        remote server.
         """
-        if not is_public_destination(url):
+        addresses = public_addresses(url)
+        if not addresses:
             raise DataUnavailable(
                 f"not probed: {url} is not a public address (loopback, private, "
                 "link-local or unresolvable)",
                 kind="blocked",
             )
         try:
-            self._client.get(url)
+            self._client.get(url, addresses=addresses)
             return "reachable"
         except DataUnavailable as exc:
             if exc.kind == "refused":
                 return "unreachable"
+            if exc.kind == "redirect":
+                return "reachable"
             raise
 
 
