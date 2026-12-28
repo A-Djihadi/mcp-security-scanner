@@ -32,7 +32,7 @@ import yaml
 
 from ..errors import ParseError
 from ..model import SourceLocation, Target, TargetKind
-from ._common import normalize_path, read_text
+from ._common import normalize_path, read_text, yaml_reason
 
 
 class SmitheryYamlParser:
@@ -43,7 +43,7 @@ class SmitheryYamlParser:
         try:
             root = yaml.compose(text, Loader=yaml.SafeLoader)
         except yaml.YAMLError as exc:
-            raise ParseError(f"invalid smithery.yaml: {exc}") from exc
+            raise ParseError(f"invalid smithery.yaml: {yaml_reason(exc)}") from exc
 
         if not isinstance(root, yaml.MappingNode):
             return []

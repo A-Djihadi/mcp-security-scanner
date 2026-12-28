@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import Any
 from urllib.parse import quote
 
+from ..urls import display_url
 from ._http import (
     DEFAULT_ATTEMPTS,
     DEFAULT_MAX_SECONDS,
@@ -197,10 +198,10 @@ class ReachabilityProvider:
         ``"reachable"``; it is not followed, because its target is chosen by the
         remote server.
         """
-        addresses = run_bounded(self._timeout, url, public_addresses, url)
+        addresses = run_bounded(self._timeout, display_url(url), public_addresses, url)
         if not addresses:
             raise DataUnavailable(
-                f"not probed: {url} is not a public address (loopback, private, "
+                f"not probed: {display_url(url)} is not a public address (loopback, private, "
                 "link-local or unresolvable)",
                 kind="blocked",
             )

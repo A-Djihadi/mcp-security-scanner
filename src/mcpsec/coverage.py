@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from .urls import redact_urls
+
 _SHOWN = 5  # paths per line in the text report; SARIF lists them all
 
 
@@ -27,7 +29,7 @@ class Coverage:
         """A file whose content escaped the rules, wholly or in part."""
         # An OSError's text holds the absolute path, which differs between machines.
         text = error.strerror if isinstance(error, OSError) else str(error)
-        reason = " ".join((text or type(error).__name__).split())[:300]
+        reason = " ".join(redact_urls(text or type(error).__name__).split())[:300]
         self.unreadable.setdefault(path, reason)
         for group in list(self.read):
             self.read[group] = [p for p in self.read[group] if p != path]

@@ -23,6 +23,8 @@ from collections.abc import Callable
 from typing import Any
 from urllib.parse import SplitResult, urlsplit
 
+from ..urls import display_url, redact_urls
+
 # Bounded defaults. The exact values are "to verify" against the real rate limits
 # and Terms of Service of PyPI, npm, and OSV.dev before shipping (ADR-0007).
 DEFAULT_TIMEOUT = 10.0  # seconds — to verify
@@ -50,7 +52,7 @@ class DataUnavailable(Exception):
     """
 
     def __init__(self, message: str, *, kind: str = "network") -> None:
-        super().__init__(message)
+        super().__init__(redact_urls(message))
         self.kind = kind
 
 
@@ -136,7 +138,7 @@ class _HttpClient:
         if key in self._cache:
             return self._cache[key]
         result = run_bounded(
-            self._max_seconds, url, self._attempt, method, url, payload, addresses
+            self._max_seconds, display_url(url), self._attempt, method, url, payload, addresses
         )
         self._cache[key] = result
         return result
@@ -149,6 +151,7 @@ class _HttpClient:
         addresses: list[str] | None,
     ) -> bytes | None:
         deadline = time.monotonic() + self._max_seconds
+        shown = display_url(url)
         scheme = _split(url).scheme.lower()
         if scheme not in _ALLOWED_SCHEMES:
             # urlopen also serves file:// and ftp:// -- a scanned config must never
@@ -164,7 +167,7 @@ class _HttpClient:
                 url, data=body, headers=headers, method=method
             )
         except ValueError as exc:
-            raise DataUnavailable(f"invalid URL {url!r}", kind="invalid") from exc
+            raise DataUnavailable(f"invalid URL {shown!r}", kind="invalid") from exc
 
         last: DataUnavailable | None = None
         for _ in range(self._max_attempts):
@@ -186,38 +189,38 @@ class _HttpClient:
                 if exc.code == 404:
                     return None
                 raise DataUnavailable(
-                    f"HTTP {exc.code} from {url}",
+                    f"HTTP {exc.code} from {shown}",
                     kind="redirect" if 300 <= exc.code < 400 else "http",
                 ) from exc
             except urllib.error.URLError as exc:
-                last = _classify_urlerror(exc, url)
+                last = _classify_urlerror(exc, shown)
             except TimeoutError:
-                last = DataUnavailable(f"timeout from {url}", kind="timeout")
+                last = DataUnavailable(f"timeout from {shown}", kind="timeout")
             except ConnectionRefusedError:
-                last = DataUnavailable(f"connection refused by {url}", kind="refused")
+                last = DataUnavailable(f"connection refused by {shown}", kind="refused")
             except OSError as exc:
-                last = DataUnavailable(f"network error from {url}: {exc}", kind="network")
+                last = DataUnavailable(f"network error from {shown}: {exc}", kind="network")
             except (http.client.InvalidURL, ValueError) as exc:
                 # The URL, or the target of a redirect: trying again changes nothing.
-                raise DataUnavailable(f"invalid URL or redirect: {url!r}", kind="invalid") from exc
+                raise DataUnavailable(f"invalid URL or redirect: {shown!r}", kind="invalid") from exc
             except http.client.HTTPException as exc:
                 # The type only: the message quotes bytes chosen by the server.
                 last = DataUnavailable(
-                    f"invalid HTTP response from {url} ({type(exc).__name__})",
+                    f"invalid HTTP response from {shown} ({type(exc).__name__})",
                     kind="malformed",
                 )
             else:
                 if len(data) > MAX_RESPONSE_BYTES:
                     raise DataUnavailable(
-                        f"response from {url} exceeds {MAX_RESPONSE_BYTES} bytes",
+                        f"response from {shown} exceeds {MAX_RESPONSE_BYTES} bytes",
                         kind="malformed",
                     )
                 return data
 
         if last is None:  # pragma: no cover - max_attempts >= 1 always sets it
-            raise DataUnavailable(f"no attempt made for {url}", kind="network")
+            raise DataUnavailable(f"no attempt made for {shown}", kind="network")
         raise DataUnavailable(
-            f"request failed after {self._max_attempts} attempts: {url} ({last})",
+            f"request failed after {self._max_attempts} attempts: {shown} ({last})",
             kind=last.kind,
         ) from last
 
@@ -227,24 +230,24 @@ class _HttpClient:
             return json.loads(raw)
         except (ValueError, RecursionError) as exc:
             raise DataUnavailable(
-                f"malformed JSON from {url}", kind="malformed"
+                f"malformed JSON from {display_url(url)}", kind="malformed"
             ) from exc
 
 
-def _classify_urlerror(exc: urllib.error.URLError, url: str) -> DataUnavailable:
+def _classify_urlerror(exc: urllib.error.URLError, shown: str) -> DataUnavailable:
     reason = exc.reason
     if isinstance(reason, ConnectionRefusedError):
-        return DataUnavailable(f"connection refused by {url}", kind="refused")
+        return DataUnavailable(f"connection refused by {shown}", kind="refused")
     if isinstance(reason, (socket.timeout, TimeoutError)):
-        return DataUnavailable(f"timeout from {url}", kind="timeout")
-    return DataUnavailable(f"network error from {url}: {reason}", kind="network")
+        return DataUnavailable(f"timeout from {shown}", kind="timeout")
+    return DataUnavailable(f"network error from {shown}: {reason}", kind="network")
 
 
 def _split(url: str) -> SplitResult:
     try:
         return urlsplit(url)
     except ValueError as exc:
-        raise DataUnavailable(f"invalid URL {url!r}", kind="invalid") from exc
+        raise DataUnavailable(f"invalid URL {display_url(url)!r}", kind="invalid") from exc
 
 
 # The only IPv6 block allocated for global unicast (RFC 4291, IANA registry).

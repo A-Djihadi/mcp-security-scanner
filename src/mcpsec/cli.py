@@ -27,6 +27,7 @@ from .parsers import (
 from .rules import build_default_registry
 from .sarif import SARIFWriter
 from .text import format_report
+from .urls import redact_urls
 
 _RANK = {"note": 0, "warning": 1, "error": 2}
 
@@ -55,10 +56,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return _run_scan(args) if args.command == "scan" else _run_triage(args)
     except (McpsecError, OSError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        print(redact_urls(f"error: {exc}"), file=sys.stderr)
         return 2
     except Exception as exc:  # noqa: BLE001 - an uncaught exception would exit 1, "findings present"
-        print(f"error: internal error: {type(exc).__name__}: {exc}", file=sys.stderr)
+        reason = redact_urls(f"{type(exc).__name__}: {exc}")
+        print(f"error: internal error: {reason}", file=sys.stderr)
         return 2
 
 
@@ -288,7 +290,7 @@ def _run_triage(args: argparse.Namespace) -> int:
     items = [
         {"rule_id": f.rule_id, "level": f.level, "path": f.location.path,
          "line": f.location.start_line, "column": f.location.start_column,
-         "message": f.message, "snippet": f.location.snippet or ""}
+         "message": f.message, "snippet": redact_urls(f.location.snippet or "")}
         for f in ranked
     ]
     triaged = triage_graph.run(str(root), items)

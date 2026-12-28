@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import yaml
+
 from ..errors import ParseError
 from ..model import SourceLocation
 from ._json_pos import LineIndex
@@ -30,6 +32,15 @@ def read_text(path: Path) -> str:
         return path.read_text(encoding="utf-8-sig")
     except UnicodeDecodeError as exc:
         raise ParseError(f"not valid UTF-8: {exc}") from exc
+
+
+def yaml_reason(exc: yaml.YAMLError) -> str:
+    """What is wrong and where, without the excerpt that PyYAML adds to its message."""
+    mark = getattr(exc, "problem_mark", None)
+    if mark is None:
+        return str(exc)
+    problem = getattr(exc, "problem", None) or "syntax error"
+    return f"{problem} (line {mark.line + 1}, column {mark.column + 1})"
 
 
 def location(

@@ -51,6 +51,8 @@ def _declared_version(version_spec: str | None) -> str | None:
         spec = spec[3:].strip()
     elif spec.startswith("=="):
         spec = spec[2:].strip()
+    if "/" in spec:
+        return None  # taken from an address (``pkg @ https://...``), not a version
     return spec or None
 
 

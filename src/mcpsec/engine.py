@@ -9,6 +9,8 @@ fails on a target does not stop the run: the failure is kept in ``failures``.
 from __future__ import annotations
 
 from collections.abc import Iterable
+from dataclasses import replace
+from typing import Any
 
 from .model import (
     Finding,
@@ -17,6 +19,7 @@ from .model import (
     dedupe_findings,
     sort_findings,
 )
+from .urls import display_url, redact_urls
 
 _SEVERITY = {"error": 2, "warning": 1, "note": 0}
 
@@ -41,7 +44,7 @@ class RuleEngine:
                 continue
             for target in targets:
                 try:
-                    findings.extend(rule.check(target))
+                    findings.extend(_without_secrets(f, target) for f in rule.check(target))
                 except Exception as exc:  # noqa: BLE001 - hostile input must not hide the other files
                     self.failures.append((target, exc))
 
@@ -50,3 +53,29 @@ class RuleEngine:
             threshold = _SEVERITY[self._min_severity]
             findings = [f for f in findings if _SEVERITY[f.level] >= threshold]
         return sort_findings(findings)
+
+
+def _without_secrets(finding: Finding, target: Target) -> Finding:
+    """What a rule says, with every URL displayable.
+
+    The location is left alone: its snippet is part of the fingerprint and is not
+    written in a report.
+    """
+    # The declared values first: in a message, nothing says where a broken URL ends.
+    declared = [target.payload.get("url")]
+    if "//" in str(target.payload.get("version_spec")):
+        declared.append(target.payload["version_spec"])
+
+    def clean(value: Any) -> Any:
+        if isinstance(value, str):
+            for raw in declared:
+                if isinstance(raw, str) and raw:
+                    value = value.replace(raw, display_url(raw))
+            return redact_urls(value)
+        if isinstance(value, dict):
+            return {key: clean(item) for key, item in value.items()}
+        return [clean(item) for item in value] if isinstance(value, list) else value
+
+    return replace(
+        finding, message=clean(finding.message), properties=clean(finding.properties)
+    )

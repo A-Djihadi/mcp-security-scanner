@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 
 from ..model import Finding, Target, TargetKind
 from ..sources import DataUnavailable
+from ..urls import display_url
 
 
 class _ReachabilityProbe(Protocol):
@@ -252,7 +253,7 @@ class MCPUnreachable:
             Finding(
                 rule_id=self.id,
                 level=self.level,
-                message=f'server "{target.name}" is unreachable (url "{url}")',
+                message=f'server "{target.name}" is unreachable (url "{display_url(url)}")',
                 location=target.field_locations.get("url") or target.location,
             )
         ]

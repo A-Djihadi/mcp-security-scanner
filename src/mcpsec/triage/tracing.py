@@ -6,6 +6,8 @@ import os
 import re
 from contextlib import contextmanager
 
+from ..urls import redact_urls
+
 try:
     from langfuse import Langfuse, propagate_attributes
 except ImportError:  # pragma: no cover
@@ -21,7 +23,7 @@ _client = None
 
 
 def redact(text: str) -> str:
-    return _SECRET.sub("[REDACTED]", text)
+    return _SECRET.sub("[REDACTED]", redact_urls(text))
 
 
 def mask(*, data, **_):

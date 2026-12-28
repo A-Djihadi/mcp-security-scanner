@@ -8,7 +8,7 @@ import yaml
 
 from ..errors import ParseError
 from ..model import SourceLocation, Target, TargetKind
-from ._common import normalize_path, read_text
+from ._common import normalize_path, read_text, yaml_reason
 
 
 class SkillMarkdownParser:
@@ -80,7 +80,7 @@ def _split_frontmatter(text: str) -> tuple[dict, str, int]:
     try:
         frontmatter = yaml.safe_load("\n".join(lines[1:end]))
     except yaml.YAMLError as exc:
-        raise ParseError(f"invalid YAML frontmatter: {exc}") from exc
+        raise ParseError(f"invalid YAML frontmatter: {yaml_reason(exc)}") from exc
 
     if not isinstance(frontmatter, dict):
         frontmatter = {}
