@@ -9,9 +9,11 @@ a run.
 
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import json
 import socket
+import ssl
 import urllib.error
 import urllib.request
 from typing import Any
@@ -70,26 +72,40 @@ class _HttpClient:
             return None
         return self._parse(url, raw)
 
-    def get(self, url: str) -> bytes | None:
-        """GET raw bytes; ``None`` on 404. Raises ``DataUnavailable``."""
-        return self._fetch("GET", url)
+    def get(self, url: str, *, addresses: list[str] | None = None) -> bytes | None:
+        """GET raw bytes; ``None`` on 404. Raises ``DataUnavailable``.
+
+        With ``addresses`` (verified by :func:`public_addresses`), connect to one
+        of them without resolving the host again, and do not follow redirects: a
+        3xx raises ``DataUnavailable`` with ``kind="redirect"``.
+        """
+        return self._fetch("GET", url, addresses=addresses)
 
     def _fetch(
-        self, method: str, url: str, payload: dict | None = None
+        self,
+        method: str,
+        url: str,
+        payload: dict | None = None,
+        addresses: list[str] | None = None,
     ) -> bytes | None:
         key = (
             method,
             url,
             json.dumps(payload, sort_keys=True) if payload is not None else None,
+            tuple(addresses) if addresses is not None else None,
         )
         if key in self._cache:
             return self._cache[key]
-        result = self._attempt(method, url, payload)
+        result = self._attempt(method, url, payload, addresses)
         self._cache[key] = result
         return result
 
     def _attempt(
-        self, method: str, url: str, payload: dict | None
+        self,
+        method: str,
+        url: str,
+        payload: dict | None,
+        addresses: list[str] | None,
     ) -> bytes | None:
         scheme = urlsplit(url).scheme.lower()
         if scheme not in _ALLOWED_SCHEMES:
@@ -108,10 +124,15 @@ class _HttpClient:
         except ValueError as exc:
             raise DataUnavailable(f"invalid URL {url!r}", kind="network") from exc
 
+        open_url = (
+            urllib.request.urlopen
+            if addresses is None
+            else _pinned_opener(request.host, addresses).open
+        )
         last: DataUnavailable | None = None
         for _ in range(self._max_attempts):
             try:
-                response = urllib.request.urlopen(request, timeout=self._timeout)  # nosec B310 - scheme checked above
+                response = open_url(request, timeout=self._timeout)  # nosec B310 - scheme checked above
             except urllib.error.HTTPError as exc:
                 # 404 is a normal "no data" result; every other status means the
                 # source could not serve usable data (no retry — the server
@@ -119,7 +140,8 @@ class _HttpClient:
                 if exc.code == 404:
                     return None
                 raise DataUnavailable(
-                    f"HTTP {exc.code} from {url}", kind="http"
+                    f"HTTP {exc.code} from {url}",
+                    kind="redirect" if 300 <= exc.code < 400 else "http",
                 ) from exc
             except urllib.error.URLError as exc:
                 last = _classify_urlerror(exc, url)
@@ -165,22 +187,74 @@ def _classify_urlerror(exc: urllib.error.URLError, url: str) -> DataUnavailable:
     return DataUnavailable(f"network error from {url}: {reason}", kind="network")
 
 
-def is_public_destination(url: str) -> bool:
-    """True if every address ``url``'s host resolves to is a public (global) IP.
+def public_addresses(url: str) -> list[str]:
+    """Addresses of ``url``'s host if all of them are public (global), else ``[]``.
 
     Used before probing a URL taken from a scanned (untrusted) file, so an
     ``--online`` scan in CI cannot be turned into an SSRF against loopback,
-    private networks or cloud metadata endpoints (169.254.169.254).
-    Residual risk: DNS can change between this check and the request.
+    private networks or cloud metadata endpoints (169.254.169.254). Pass the
+    result to ``_HttpClient.get`` so the request goes to an address checked here.
     """
     host = urlsplit(url).hostname
     if not host:
-        return False
+        return []
     try:
         infos = socket.getaddrinfo(host, None)
     except OSError:
-        return False
-    addresses = {info[4][0] for info in infos}
-    return bool(addresses) and all(
-        ipaddress.ip_address(addr.split("%", 1)[0]).is_global for addr in addresses
+        return []
+    addresses = list(dict.fromkeys(info[4][0] for info in infos))
+    if all(ipaddress.ip_address(a.split("%", 1)[0]).is_global for a in addresses):
+        return addresses
+    return []
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Surface a 3xx as an ``HTTPError`` instead of following it."""
+
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+def _connect(addresses: list[str], port: int, timeout: float) -> socket.socket:
+    """Connect to the first address that answers; raise the last error."""
+    for address in addresses[:-1]:
+        try:
+            return socket.create_connection((address, port), timeout)
+        except OSError:
+            continue
+    return socket.create_connection((addresses[-1], port), timeout)
+
+
+def _pinned_opener(host: str, addresses: list[str]) -> urllib.request.OpenerDirector:
+    """Opener for one ``host``: verified addresses only, no redirects.
+
+    TLS still verifies the certificate against the hostname, not the address.
+    When a proxy is configured, ``urllib`` rewrites ``request.host`` to the proxy:
+    that connection is left alone, and the proxy resolves the target itself.
+    """
+    context = ssl.create_default_context()
+
+    class PinnedHTTPConnection(http.client.HTTPConnection):
+        def connect(self) -> None:
+            self.sock = _connect(addresses, self.port, self.timeout)
+
+    class PinnedHTTPSConnection(http.client.HTTPSConnection):
+        def connect(self) -> None:
+            sock = _connect(addresses, self.port, self.timeout)
+            self.sock = context.wrap_socket(sock, server_hostname=self.host)
+
+    class PinnedHTTPHandler(urllib.request.HTTPHandler):
+        def http_open(self, req: urllib.request.Request) -> Any:
+            if req.host != host:
+                return super().http_open(req)
+            return self.do_open(PinnedHTTPConnection, req)
+
+    class PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+        def https_open(self, req: urllib.request.Request) -> Any:
+            if req.host != host:
+                return super().https_open(req)
+            return self.do_open(PinnedHTTPSConnection, req)
+
+    return urllib.request.build_opener(
+        _NoRedirect, PinnedHTTPHandler, PinnedHTTPSHandler
     )

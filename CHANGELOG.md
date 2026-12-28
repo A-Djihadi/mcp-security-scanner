@@ -33,6 +33,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — versioning:
 - `MCP-insecure-transport`: silent for loopback addresses; a malformed URL no longer stops the scan.
 - `MCP-remote-no-auth`: the message says that authentication is not declared, not that it is missing.
 
+### Security
+- `--online`: the reachability probe used to check only the address of the URL found in the
+  scanned file. It now refuses to follow redirects (a redirect counts as reachable), and it
+  connects to the address it has checked instead of resolving the host a second time.
+  TLS certificates are still verified against the hostname.
+
 ## [0.2.0] - 2026-11-09
 ### Added
 - `mcpsec triage`: advisory LLM explanation and fix for each finding, orchestrated with
