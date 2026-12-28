@@ -273,10 +273,11 @@ def test_number_of_addresses_tried_is_capped(net, monkeypatch):  # noqa: F811
 
     def create_connection(address, *args, **kwargs):
         tried.append(address[0])
-        raise TimeoutError("timed out")
+        raise ConnectionRefusedError("refused")
 
     monkeypatch.setattr(socket, "create_connection", create_connection)
-    assert _kind(f"http://{HOST}/mcp") == "timeout"
+    # Not "unreachable": 196 addresses were left untried.
+    assert _kind(f"http://{HOST}/mcp") == "network"
     assert tried == ["93.184.216.1", "93.184.216.2", "93.184.216.3", "93.184.216.4"]
 
 

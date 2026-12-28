@@ -306,17 +306,20 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 def _connect(
     addresses: list[str], port: int, timeout: float, deadline: float
 ) -> socket.socket:
-    """Connect to the first address that answers; raise the last error."""
+    """Connect to the first address that answers; raise the last error.
+
+    A refusal is only conclusive when every address was tried.
+    """
     last: OSError | None = None
-    for address in addresses[:MAX_ADDRESSES]:
+    for tried, address in enumerate(addresses):
         remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            break
+        if tried == MAX_ADDRESSES or remaining <= 0:
+            raise OSError(f"no answer from {tried} of {len(addresses)} addresses")
         try:
             return socket.create_connection((address, port), min(timeout, remaining))
         except OSError as exc:
             last = exc
-    raise last or TimeoutError("timed out")
+    raise last or OSError("no address to connect to")
 
 
 def _pinned_opener(
