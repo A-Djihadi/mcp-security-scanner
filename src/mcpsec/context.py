@@ -58,7 +58,7 @@ class RepoContext:
 
     def _lock_file(self, name: str, manifest: Path) -> str | None:
         """Nearest lock file, from the manifest up to the root, that fixes ``name``."""
-        wanted = _normalize(name.encode("utf-8"))
+        wanted = _normalize(name.encode("utf-8", "surrogatepass"))
         for directory in manifest.parents:
             for lock_name in _LOCK_FILES.get(manifest.name, ()):
                 lock = directory / lock_name
