@@ -7,6 +7,7 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
+from .context import RepoContext
 from .discovery import discover_files
 from .engine import RuleEngine
 from .errors import McpsecError
@@ -193,16 +194,15 @@ def _collect(args: argparse.Namespace, root: Path):
 
     parsers = {name: cls() for name, cls in _PARSERS.items()}
     python_parser = PythonSourceParser()
+    context = RepoContext(root)
     targets = []
     for rel in discover_files(root, tuple(args.exclude)):
-        abs_path = root / rel
-        if rel.name.endswith(".py"):
-            targets.extend(python_parser.parse(abs_path))
-            continue
-        parser = parsers.get(rel.name)
+        parser = python_parser if rel.name.endswith(".py") else parsers.get(rel.name)
         if parser is None:
             continue
-        targets.extend(parser.parse(abs_path))
+        parsed = parser.parse(root / rel)
+        context.annotate(parsed, rel)
+        targets.extend(parsed)
 
     return _relativize(engine.run(targets), root), registry
 

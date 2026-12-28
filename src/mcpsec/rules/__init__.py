@@ -32,7 +32,12 @@ from .skill_patterns import (
     SKLShellExecution,
     SKLSqlConcatenation,
 )
-from .taint import FLOWCodeEval, FLOWShellInjection, FLOWSqlInjection
+from .taint import (
+    FLOWArgumentInjection,
+    FLOWCodeEval,
+    FLOWShellInjection,
+    FLOWSqlInjection,
+)
 
 _ALL_RULES = [
     MCPShellUnrestricted(),
@@ -50,6 +55,7 @@ _ALL_RULES = [
     DEPUnpinned(),
     MCPParseAmbiguous(),
     FLOWShellInjection(),
+    FLOWArgumentInjection(),
     FLOWSqlInjection(),
     FLOWCodeEval(),
 ]
@@ -60,6 +66,7 @@ __all__ = [
     "DEPOutdated",
     "DEPUnknown",
     "DEPUnpinned",
+    "FLOWArgumentInjection",
     "FLOWCodeEval",
     "FLOWShellInjection",
     "FLOWSqlInjection",

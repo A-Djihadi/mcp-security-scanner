@@ -12,6 +12,7 @@ fact (ADR-0007 / coder brief: do not invent format facts).
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from typing import Protocol
 from urllib.parse import urlsplit
@@ -56,24 +57,44 @@ _SECRET_PATTERNS = (
 
 # A value that references an environment variable (``$NAME``, ``${NAME}``,
 # ``%NAME%``) is treated as injected-at-runtime, not a hardcoded secret. The
-# exact templating conventions per client are "to verify".
+# exact templating conventions per client are "to verify". ``${input:name}`` and
+# ``${env:NAME}`` are asked for or read at runtime; ``${NAME:-}`` has an empty
+# default. A non-empty default (``${NAME:-abc}``) is a literal, so it is not here.
 _ENV_REFERENCE = re.compile(
-    r"\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*|%[A-Za-z_][A-Za-z0-9_]*%"
+    r"\$\{(?:(?:input|env):[A-Za-z0-9_.-]+|[A-Za-z_][A-Za-z0-9_]*(?::?-)?)\}"
+    r"|\$[A-Za-z_][A-Za-z0-9_]*|%[A-Za-z_][A-Za-z0-9_]*%"
 )
-
-
-def _is_placeholder(value: str) -> bool:
-    return bool(_ENV_REFERENCE.search(value))
+# Documentation placeholder: ``<YOUR_TOKEN>``.
+_TEMPLATE = re.compile(r"<[A-Za-z][A-Za-z0-9 _.-]*>")
 
 
 def _header_is_secret(name: str, value: str) -> bool:
     """Return True when a header carries a hardcoded secret literal."""
     value = value.strip()
-    if not value or _is_placeholder(value):
-        return False
-    if name.strip().lower() in _AUTH_HEADERS:
+    literal = _ENV_REFERENCE.sub("", value)
+    if any(pattern.search(literal) for pattern in _SECRET_PATTERNS):
         return True
-    return any(pattern.search(value) for pattern in _SECRET_PATTERNS)
+    if not value or literal != value or _TEMPLATE.search(value):
+        return False
+    return name.strip().lower() in _AUTH_HEADERS
+
+
+def _is_plaintext_http(url: str) -> bool:
+    """True when ``url`` sends plain HTTP to another machine."""
+    if not url.strip().lower().startswith("http:"):
+        return False
+    try:
+        host = urlsplit(url.strip()).hostname or ""
+    except ValueError:
+        return True
+    if "\\" in url:
+        return True  # clients disagree on the host of http://a\\@b/
+    if host == "localhost" or host.endswith(".localhost"):
+        return False
+    try:
+        return not ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return True
 
 
 def _has_auth_header(headers: dict) -> bool:
@@ -86,7 +107,7 @@ def _header_locations(target: Target) -> dict:
 
 
 class MCPInsecureTransport:
-    """Flag a remote server reached over plaintext ``http://``."""
+    """Flag a server on another machine reached over plaintext ``http://``."""
 
     id = "MCP-insecure-transport"
     level = "error"
@@ -101,8 +122,7 @@ class MCPInsecureTransport:
         url = target.payload.get("url")
         if not isinstance(url, str) or not url:
             return []
-        scheme = urlsplit(url).scheme.lower()
-        if scheme != "http":
+        if not _is_plaintext_http(url):
             return []
         location = target.field_locations.get("url") or target.location
         return [
@@ -153,12 +173,16 @@ class MCPHeaderSecret:
 
 
 class MCPRemoteNoAuth:
-    """Flag a remote server with no auth-bearing header (heuristic)."""
+    """Flag a remote server whose configuration declares no authentication.
+
+    The configuration cannot prove the server is open: OAuth is negotiated
+    without a static header, and a public service may need no account.
+    """
 
     id = "MCP-remote-no-auth"
     level = "note"
     short_description = (
-        "Remote MCP server has no auth-bearing header (to verify per client)."
+        "Remote MCP server configuration does not declare authentication."
     )
     online = False
 
@@ -177,8 +201,9 @@ class MCPRemoteNoAuth:
                 rule_id=self.id,
                 level=self.level,
                 message=(
-                    f'server "{target.name}" is remote with no auth-bearing '
-                    f"header (to verify: client auth convention)"
+                    f'configuration of remote server "{target.name}" does not declare '
+                    "authentication (OAuth needs no declaration, and a public server "
+                    "may need none)"
                 ),
                 location=target.location,
             )

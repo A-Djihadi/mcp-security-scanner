@@ -1,6 +1,6 @@
 # ADR-0009: Taint/flow analysis — Python-first via stdlib `ast`, no new dependency
 
-**Status:** accepted
+**Status:** accepted, amended by [ADR-0012](0012-fewer-false-alarms.md) (function returns, argument lists)
 
 ## Context
 

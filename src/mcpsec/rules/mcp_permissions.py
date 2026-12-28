@@ -10,39 +10,22 @@ from __future__ import annotations
 import re
 
 from ..model import Finding, Target, TargetKind
+from ..programs import INLINE_CODE, SHELLS, WRAPPERS, basename
 
-_SHELLS = {
-    "sh", "bash", "zsh", "dash", "ash", "ksh", "mksh", "fish", "csh", "tcsh",
-    "powershell", "pwsh", "cmd",
-}
-# Launchers that run another program: the real command is their first operand.
-_WRAPPERS = {"env", "sudo", "doas", "nohup", "stdbuf", "exec", "command"}
-# Interpreters whose flag runs inline code passed on the command line.
-_INLINE_CODE = {
-    "python": {"-c"}, "python3": {"-c"}, "py": {"-c"}, "pypy3": {"-c"},
-    "node": {"-e", "--eval", "-p", "--print"}, "bun": {"-e", "--eval"},
-    "deno": {"eval"}, "ruby": {"-e"}, "perl": {"-e", "-E"}, "php": {"-r"},
-}
 _ALLOW_ALL_FLAGS = {"--allow-all", "--allow-everything", "-A"}
 _FS_FLAGS = ("--allow-read", "--allow-write", "--allow-read-write")
 
 _DRIVE_ROOT = re.compile(r"^[A-Za-z]:[\\/]?$")
 
 
-def _shell_basename(command: str) -> str:
-    base = command.strip().rsplit("/", 1)[-1].rsplit("\\", 1)[-1].lower()
-    base = base.removesuffix(".exe")
-    return base
-
-
 def _effective_command(command: str, args: list) -> tuple[str, list]:
     """Unwrap launchers (``env bash -c``, ``sudo sh``) to the program they run."""
-    base, rest = _shell_basename(command), list(args)
-    while base in _WRAPPERS and rest:
+    base, rest = basename(command), list(args)
+    while base in WRAPPERS and rest:
         head = rest.pop(0)
         if not isinstance(head, str) or head.startswith("-") or "=" in head:
             continue  # option or VAR=value assignment of the launcher
-        base = _shell_basename(head)
+        base = basename(head)
     return base, rest
 
 
@@ -74,7 +57,7 @@ class MCPShellUnrestricted:
         if not isinstance(command, str) or not command:
             return []
         base, _ = _effective_command(command, target.payload.get("args") or [])
-        if base not in _SHELLS:
+        if base not in SHELLS:
             return []
         location = target.field_locations.get("command") or target.location
         return [
@@ -84,7 +67,7 @@ class MCPShellUnrestricted:
                 message=(
                     f'server "{target.name}" runs an unrestricted shell '
                     f'(command "{command}"'
-                    + (f" -> {base})" if base != _shell_basename(command) else ")")
+                    + (f" -> {base})" if base != basename(command) else ")")
                 ),
                 location=location,
             )
@@ -187,7 +170,7 @@ class MCPInlineCode:
         if not isinstance(command, str) or not command:
             return []
         base, rest = _effective_command(command, target.payload.get("args") or [])
-        flags = _INLINE_CODE.get(base)
+        flags = INLINE_CODE.get(base)
         if not flags or not any(isinstance(a, str) and a in flags for a in rest):
             return []
         location = target.field_locations.get("command") or target.location

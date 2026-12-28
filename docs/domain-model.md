@@ -34,12 +34,14 @@ markdown, line-indexed), `body_lines` (list[str] for line-accurate matches).
 
 **`Dependency` (kind=dependency)** — `payload`: `version_spec` (str), `manifest`
 (str path), `pinned` (bool, computed by the parser), `source` (str: the exact
-declaration line).
+declaration line), `local` (bool, npm: another package of the repository), `launcher`
+(`npx`|`uvx`|null: users start the published package with it), `lock_file` (str|null,
+set by `RepoContext`, ADR-0012).
 
 **`PythonSource` (kind=python_source)** — `payload`: `source` (str, the raw file
 text). Produced by `PythonSourceParser` for each `*.py` file; consumed by the
 `FLOW-*` taint rules (T22, ADR-0009), which run a stdlib-`ast` taint analysis
-over the source. `name` is the normalized file path; `location` is the file
+over the source. `is_test` (bool) is set by `RepoContext` (ADR-0012). `name` is the normalized file path; `location` is the file
 itself (line 1).
 
 ### SourceLocation

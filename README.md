@@ -113,12 +113,13 @@ a CI gate.
 | `MCP-allow-all` | error | `args` contains `--allow-all` / `--allow-everything` / `-A`. |
 | `MCP-broad-network` | error | `--allow-net` with no host restriction (bare flag or empty value). |
 | `MCP-inline-code` | warning | Interpreter runs code passed on the command line (`python -c`, `node -e`, `ruby -e`, `perl -e`, `php -r`). |
-| `MCP-insecure-transport` | error | Remote MCP server uses plaintext `http://`. |
-| `MCP-header-secret` | warning | A secret is stored inline in a remote server's `headers`. |
-| `MCP-remote-no-auth` | note | Remote MCP server has no auth-bearing header. |
+| `MCP-insecure-transport` | error | Remote MCP server uses plaintext `http://` (this machine excepted). |
+| `MCP-header-secret` | warning | A secret is stored inline in a remote server's `headers`. Placeholders such as `${input:token}` or `<YOUR_TOKEN>` are ignored. |
+| `MCP-remote-no-auth` | note | The configuration of a remote server declares no authentication. To verify, not a flaw: OAuth needs no declaration. |
 | `MCP-parse-ambiguous` | note | Server command cannot be statically resolved from the config. |
 | `MCP-unreachable` | note | Remote endpoint refused the connection (`--online`). |
-| `FLOW-shell-injection` | error | Tainted MCP tool input reaches a shell execution sink (Python taint analysis). |
+| `FLOW-shell-injection` | error | Tainted MCP tool input reaches a shell, or picks the program or code to run (Python taint analysis). |
+| `FLOW-argument-injection` | warning | Tainted input is an argument of a fixed program started without a shell. |
 | `FLOW-sql-injection` | error | Tainted input reaches a SQL query sink. |
 | `FLOW-code-eval` | warning | Tainted input reaches `eval` / `exec` / `compile`. |
 | `MCP-broad-filesystem` | warning | `--allow-read` / `--allow-write` at a root-level path (`/`, `~`, `C:\`, `C:/`) or with no path. |
@@ -126,11 +127,14 @@ a CI gate.
 | `SKL-remote-code-exec` | error | Skill body pipes remote content to a shell (`curl … \| sh`, `wget … \| bash`, `eval(fetch(…))`). |
 | `SKL-obfuscated-command` | warning | Shell command decodes a `base64` payload (`base64 -d` / `--decode`). |
 | `SKL-sql-concatenation` | error | SQL built by string concatenation/interpolation; parameterized `?` queries do not trigger. |
-| `DEP-unpinned` | warning | A direct dependency whose version spec is unpinned (`*`, `latest`, `^`, `~`, empty). |
+| `DEP-unpinned` | warning | A direct dependency whose version spec is unpinned (`*`, `latest`, `^`, `~`, empty). A note when a lock file fixes it, unless the package is meant for `npx` or `uvx`. |
 | `DEP-known-vulnerability` | error | Declared version has a known vulnerability in OSV.dev (`--online`). |
 | `DEP-outdated` | warning | Declared version is behind the latest published one (`--online`). |
 | `DEP-unknown` | warning | Name closely resembles a popular package, a typosquat signal (`--online`). |
 | `SKL-semantic-malicious` | warning | Skill prose is semantically similar to a known-malicious reference (opt-in via `--semantic`). |
+
+`FLOW-*` findings in test code are notes, except inside an MCP tool handler
+([ADR-0012](docs/adr/0012-fewer-false-alarms.md)).
 
 ## LLM triage (optional)
 
