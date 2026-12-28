@@ -9,7 +9,7 @@ on the way is kept, because the block may stop right after any of them.
 
 from __future__ import annotations
 
-from collections.abc import Container
+from collections.abc import Callable, Container
 
 from .values import Value, join
 
@@ -17,8 +17,12 @@ Env = dict[str, Value]
 
 
 class Variables:
-    def __init__(self, values: Env) -> None:
+    """``unwritten`` tells what a name is worth as long as nothing is written to it."""
+
+    def __init__(self, values: Env, unwritten: Callable[[str], Value | None]) -> None:
         self.now = values
+        self.fields: dict[str, dict[str, None]] = {}  # ``a.b``, ``a.b.c`` written so far, by ``a``
+        self._unwritten = unwritten
         self.written: list[str] = []  # every name given a value, in order
         self._before: list[dict[str, Value | None]] = []  # one per open branch
         self._watched: list[Env] = []  # every value given, joined; one per open watch
@@ -32,6 +36,8 @@ class Variables:
             self._before[-1].setdefault(name, self.now.get(name))
         if self._watched and value is not None:
             _add(self._watched[-1], name, value)
+        if "." in name:
+            self.fields.setdefault(name.partition(".")[0], {})[name] = None
         self._put(name, value)
 
     def _put(self, name: str, value: Value | None) -> None:
@@ -77,11 +83,20 @@ class Variables:
             for name, value in changes.items():
                 _add(merged, name, value)
                 paths[name] = paths.get(name, 0) + 1
-        for name, value in merged.items():
-            before = self.now.get(name)
-            if before is not None and paths[name] < len(ends):  # a path left it alone
-                value = join(before, value)
+        # An object before its fields: what an unwritten field is worth depends on it.
+        for name in sorted(merged, key=_depth) if self.fields else merged:
+            value = merged[name]
+            if paths[name] < len(ends):  # a path left it alone
+                before = self.now.get(name)
+                if before is None:
+                    before = self._unwritten(name)
+                if before is not None:
+                    value = join(before, value)
             self.set(name, value)
+
+
+def _depth(name: str) -> int:
+    return name.count(".")
 
 
 def _add(known: Env, name: str, value: Value) -> None:
