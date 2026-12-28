@@ -228,6 +228,9 @@ class Names:
         """The sink ``dotted`` may be. One possible meaning is enough."""
         return min(self.resolve(dotted) & SHELL_SINKS.keys(), default=None)
 
+    def is_suppress(self, dotted: str) -> bool:
+        return "contextlib.suppress" in self.resolve(dotted)
+
     def code_sink(self, dotted: str) -> str | None:
         return min(self.resolve(dotted) & CODE_SINKS, default=None)
 

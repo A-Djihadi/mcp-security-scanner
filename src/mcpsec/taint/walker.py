@@ -108,6 +108,7 @@ class Walker:
             function = self.module.functions[function.parent]
             self._outer.append(program.states[function.index].variables)
         self._loops: list[Exits] = []  # the open ones
+        self._in_finally = False
 
     def run(self) -> None:
         self._body(self.function.node.body)
@@ -161,11 +162,7 @@ class Walker:
             case ast.Try() | ast.TryStar():
                 return self._try(stmt)
             case ast.With() | ast.AsyncWith():
-                for item in stmt.items:
-                    value = self._eval(item.context_expr)
-                    if item.optional_vars is not None:
-                        self._assign(item.optional_vars, value)
-                return self._body(stmt.body)
+                return self._with(stmt)
             case ast.Match():
                 return self._match(stmt)
             case ast.FunctionDef() | ast.AsyncFunctionDef():
@@ -214,19 +211,75 @@ class Walker:
             self.env.merge(ends)
         self._body(stmt.orelse)
 
-    def _try(self, stmt: ast.Try | ast.TryStar) -> bool:
-        ends: list[Env] = []
-        self.env.enter()
+    def _with(self, stmt: ast.With | ast.AsyncWith) -> bool:
+        ignores = any(self._ignores_exceptions(item.context_expr) for item in stmt.items)
+        if ignores:
+            self.env.watch()
+            self.env.enter()
+        for item in stmt.items:
+            value = self._eval(item.context_expr)
+            if item.optional_vars is not None:
+                self._assign(item.optional_vars, value)
         left = self._body(stmt.body)
-        stopped = [{}, self.env.changes()]  # it may have stopped anywhere
+        if not ignores:
+            return left
+        self.env.leave()
+        self.env.merge([{}, self.env.unwatch()])  # it may have stopped anywhere
+        return False
+
+    def _ignores_exceptions(self, manager: ast.expr) -> bool:
+        """True for ``contextlib.suppress(...)``, whatever name it is imported as."""
+        dotted = dotted_name(manager.func) if isinstance(manager, ast.Call) else None
+        return dotted is not None and self.names.is_suppress(dotted)
+
+    def _try(self, stmt: ast.Try | ast.TryStar) -> bool:
+        loop = self._loops[-1] if self._loops else None
+        exits = 0 if loop is None else loop.count
+        ends: list[Env] = []  # the ways to reach what follows
+        self.env.watch()  # all but the ``finally``, which may run after any of it
+        self.env.enter()
+        self.env.watch()  # the body alone, for the handlers
+        left = self._body(stmt.body)
+        stopped = self.env.unwatch()
         left = self._body(stmt.orelse) or left
         changes = self.env.leave()
         if not left:
             ends.append(changes)
+        self._handlers(stmt.handlers, stopped, ends)
+        stopped = self.env.unwatch()
+        after = ends or [{}, stopped]
+        if not stmt.finalbody:
+            self.env.merge(after)
+            return not ends
+
+        # Once as if the block had stopped anywhere, and once after its normal ends
+        # to know what follows. Inside another ``finally`` the first reading serves
+        # for both: levels must not multiply the work.
+        around, self._in_finally = self._in_finally, True
+        self.env.enter()
+        self.env.merge([{}, stopped])
+        self.env.enter()
+        left = self._body(stmt.finalbody)
+        changes = self.env.leave()
+        self.env.leave()
+        if loop is not None and loop.count > exits and not left:
+            loop.through(changes)
+        self.env.merge(after)
+        if around:
+            self.env.merge([changes])
+        else:
+            self._body(stmt.finalbody)
+        self._in_finally = around
+        return left or not ends
+
+    def _handlers(self, handlers: list[ast.ExceptHandler], stopped: Env, ends: list[Env]) -> None:
+        """Read the handlers of a body that ``stopped`` anywhere. Adds to ``ends``."""
+        if not handlers:
+            return
         self.env.enter()  # what every handler starts from
-        self.env.merge(stopped)
+        self.env.merge([{}, stopped])
         handled: list[Env] = []
-        for handler in stmt.handlers:
+        for handler in handlers:
             self.env.enter()
             if handler.type is not None:
                 self._eval(handler.type)
@@ -238,8 +291,6 @@ class Walker:
         changes = self.env.leave()
         if handled:
             ends.append(changes)
-        self.env.merge(ends or stopped)
-        return self._body(stmt.finalbody) or not ends
 
     def _match(self, stmt: ast.Match) -> bool:
         subject = Value(self._eval(stmt.subject).mask & TAINT)
@@ -462,6 +513,7 @@ class Walker:
             if isinstance(name, ast.Name)
         }
         hidden = {name: self.env.get(name) for name in targets}
+        self.env.watch()
         for generator in node.generators:
             self._assign_item(generator.target, generator.iter, self._eval(generator.iter))
             for test in generator.ifs:
@@ -479,6 +531,7 @@ class Walker:
         given = {arg.arg: CLEAN for arg in every if arg is not None}
         given.update(self._defaults(args))
         hidden = {name: self.env.get(name) for name in given}
+        self.env.watch()
         for name, value in given.items():
             self.env.set(name, value)
         value = self._eval(node.body)
@@ -486,8 +539,10 @@ class Walker:
         return Value(value.mask & _CONTENT)
 
     def _restore(self, hidden: dict[str, Value | None]) -> None:
+        """End a watched scope whose ``hidden`` names do not exist outside."""
         for name, value in hidden.items():
             self.env.set(name, value)
+        self.env.unwatch(hidden)
 
     # calls --------------------------------------------------------------------------
 
