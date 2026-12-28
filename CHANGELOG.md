@@ -8,6 +8,22 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — versioning:
   scanned file. It now refuses to follow redirects (a redirect counts as reachable), and it
   connects to the address it has checked instead of resolving the host a second time.
   TLS certificates are still verified against the hostname.
+- `--online`: the probe also refuses site-local and multicast addresses, and IPv6 addresses
+  that embed a non-public IPv4 (NAT64, IPv4-compatible, IPv4-translated, ISATAP).
+
+### Changed
+- `--online`: any HTTP status now means the endpoint is reachable. A 401 or a 500 used to be
+  reported as `MCP-unreachable-diagnostic`.
+- `--online`: a registry record without a version gives a note instead of nothing.
+
+### Fixed
+- A malformed URL in a scanned file, or an unexpected answer from an MCP endpoint or a package
+  registry, no longer stops the scan. The report is written, and a check that could not be
+  done is a note.
+- `--online`: the probe no longer reads the response body, so an SSE endpoint is reachable
+  instead of timing out.
+- `--online`: each URL has a total time limit (30 s, after at most 10 s of name resolution),
+  and the probe tries at most 4 addresses per host.
 
 ## [0.2.0] - 2026-11-09
 ### Added

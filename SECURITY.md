@@ -18,9 +18,11 @@ Early development: only `main` receives fixes.
 - `mcpsec scan` is **static and offline by default**: it reads configuration, skill and
   source files and never executes them. `--online` is opt-in: it only fetches `http(s)`
   URLs, caps response sizes, and never probes loopback, private or link-local addresses
-  taken from a scanned file. The reachability probe does not follow redirects and connects
-  only to the address it has checked. Exception: when an HTTP(S) proxy is configured in the
-  environment, the proxy resolves the host itself, so it must enforce its own egress rules.
+  taken from a scanned file, including an IPv4 address embedded in a known IPv6 form. An
+  operator-specific NAT64 prefix cannot be recognized. The reachability probe does not follow
+  redirects and connects only to the address it has checked. Exception: when an HTTP(S) proxy
+  is configured in the environment, the proxy resolves the host itself, so it must enforce its
+  own egress rules.
 - Detection is **signature-based** (see the rule table in the README). A clean scan is not a
   proof of safety: obfuscated or novel patterns can be missed. Please report false negatives
   through the private channel above when they reveal a bypass.
