@@ -8,6 +8,7 @@ value that is replaced or protected on every path is no longer tainted.
 from __future__ import annotations
 
 import ast
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, NamedTuple
 
 from .argv import Arg, Argv, runs_tainted_code
@@ -59,6 +60,14 @@ _SHELL_POSITION = 8
 #: What a part passes on to the expression that contains it.
 _CONTENT = TAINT | SQL_TEXT
 
+#: Fields followed one by one for each object. What the next ones are given counts
+#: for the whole object, so that hostile code cannot make a new object costly.
+_MAX_FIELDS = 100
+
+#: Times an outermost loop is read. Input that needs more turns to reach a sink, one
+#: variable further at each turn, is missed.
+_MAX_ROUNDS = 8
+
 #: Methods that add their arguments to the container they are called on.
 _ADDERS = frozenset(
     {"add", "append", "appendleft", "extend", "extendleft", "insert", "setdefault", "update"}
@@ -102,25 +111,102 @@ class Walker:
         self.returns = CLEAN
         self.hits: dict[tuple[int, int, str], Hit] = {}
         params = program.states[function.index].params
-        self.env = Variables({name: params.get(name, CLEAN) for name in function.params})
+        given = {name: params.get(name, CLEAN) for name in function.params}
+        self.env = Variables(given, self._unwritten)
+        self._shared: set[str] = set()  # declared ``nonlocal`` or ``global``
         self._outer: list[Env] = []  # variables of the functions around this one
         while function.index:
             function = self.module.functions[function.parent]
             self._outer.append(program.states[function.index].variables)
         self._loops: list[Exits] = []  # the open ones
+        self._turns: dict[int, Env] = {}  # what the turns of each loop left, joined
+        self._learned = False  # a loop left something new since the outermost one started
+        self._in_finally = False
+        self._nonlocal: set[str] = set()
+        self.left: Env = {}  # what this function may write to the ones around it
+        self.env.left = program.states[self.function.index].left
+        for name in sorted(self.env.left, key=len):  # an object before its fields
+            self.env.set(name, self._known(name) or CLEAN)
 
     def run(self) -> None:
+        self.env.watch()  # it may stop, or be left, after any value
         self._body(self.function.node.body)
+        for name, value in self.env.unwatch().items():
+            if name.partition(".")[0] in self._nonlocal:
+                self.left[name] = as_own(value)
 
     # variables ---------------------------------------------------------------
 
     def _stored(self, name: str) -> Value | None:
         if (value := self.env.get(name)) is not None:
             return value
+        return self._around(name)
+
+    def _around(self, name: str) -> Value | None:
+        """What the functions around this one leave in ``name``."""
+        if "." in name and self.env.get(name.partition(".")[0]) is not None:
+            return None  # a field of another object, one of this function
         for env in self._outer:
             if (value := env.get(name)) is not None:
                 return as_own(value)
         return None
+
+    def _unwritten(self, name: str) -> Value | None:
+        """What ``name`` is worth where nothing was written to it.
+
+        A field is worth what its object says.
+        """
+        if "." not in name:
+            return self._around(name) if name in self._shared else None
+        value = self._around(name)
+        fields: list[str] = []  # from the closest object that is known
+        while value is None:
+            name, dot, attr = name.rpartition(".")
+            if not dot:
+                return None
+            if attr == "params" and self.module.is_request(ast.Name(name.rpartition(".")[2])):
+                value = SOURCE
+            else:
+                fields.append(attr)
+                value = self._stored(name)
+        for attr in reversed(fields):
+            value = self._field(value, attr)
+        return value
+
+    def _known(self, name: str) -> Value | None:
+        value = self._stored(name)
+        return self._unwritten(name) if value is None else value
+
+    def _field(self, value: Value, attr: str) -> Value:
+        """The field ``attr`` of an object that is worth ``value``."""
+        model = None
+        if value.model is not None:
+            is_closed, model = self.module.types.field(value.model, attr)
+            if is_closed:
+                return CLEAN
+        return Value(value.mask & ~TABLE, model=model)
+
+    def _write(self, name: str, value: Value) -> None:
+        root, dot, _ = name.partition(".")
+        fields = self.env.fields.get(root, {}) if dot else {}
+        if len(fields) >= _MAX_FIELDS and name not in fields:
+            if value.mask & _CONTENT:
+                old = self._known(root) or CLEAN
+                self.env.set(root, Value(old.mask | value.mask & _CONTENT))
+            return
+        self.env.set(name, value)
+
+    def _bind(self, name: str, value: Value) -> None:
+        """``name`` is now another object, which brings its own fields."""
+        self._write(name, value)
+        fields = self.env.fields.get(name.partition(".")[0])
+        if not fields:
+            return
+        for field in sorted((f for f in fields if f.startswith(name + ".")), key=len):
+            parent, _, attr = field.rpartition(".")
+            own = self._field(value, attr) if parent == name else self._unwritten(field)
+            # Even when it is the same value: a ``finally`` may repeat it elsewhere.
+            self.env.set(field, own or CLEAN)
 
     # statements ----------------------------------------------------------------
 
@@ -161,15 +247,15 @@ class Walker:
             case ast.Try() | ast.TryStar():
                 return self._try(stmt)
             case ast.With() | ast.AsyncWith():
-                for item in stmt.items:
-                    value = self._eval(item.context_expr)
-                    if item.optional_vars is not None:
-                        self._assign(item.optional_vars, value)
-                return self._body(stmt.body)
+                return self._with(stmt)
             case ast.Match():
                 return self._match(stmt)
             case ast.FunctionDef() | ast.AsyncFunctionDef():
                 self._definition(stmt)
+            case ast.Global() | ast.Nonlocal():
+                self._shared.update(stmt.names)
+                if isinstance(stmt, ast.Nonlocal):
+                    self._nonlocal.update(stmt.names)
             case ast.ClassDef():
                 for node in (*stmt.decorator_list, *stmt.bases, *stmt.keywords):
                     self._part(node)
@@ -193,11 +279,19 @@ class Walker:
         return not ends
 
     def _loop(self, stmt: ast.For | ast.AsyncFor | ast.While) -> None:
-        # Twice: what the end of the body leaves reaches its start. Once is enough
-        # inside a loop that is itself read twice.
-        rounds = 1 if self._loops else 2
+        # What a turn leaves reaches the start of the next one. The outermost loop is
+        # read again until its turns leave nothing new, twice at least. A loop inside
+        # it is read once each time and starts from what its own turns left the time
+        # before: levels do not multiply the work.
+        outermost = not self._loops
+        if outermost:
+            self._turns.clear()
         source = None if isinstance(stmt, ast.While) else self._eval(stmt.iter)
-        for _ in range(rounds):
+        for turn in range(_MAX_ROUNDS if outermost else 1):
+            if outermost:
+                self._learned = False
+            left_before = self._turns.setdefault(id(stmt), {})
+            self.env.merge([{}, left_before])
             if source is None:
                 self._eval(stmt.test)
             exits = Exits(self.env)
@@ -212,21 +306,90 @@ class Walker:
                 ends.append(changes)
             self._loops.pop()
             self.env.merge(ends)
+            for changes in ends:
+                self._remember(left_before, changes)
+            if turn and not self._learned:
+                break
         self._body(stmt.orelse)
 
-    def _try(self, stmt: ast.Try | ast.TryStar) -> bool:
-        ends: list[Env] = []
-        self.env.enter()
+    def _remember(self, known: Env, changes: Env) -> None:
+        """Add ``changes`` to what the turns of a loop left."""
+        for name, value in changes.items():
+            old = known.get(name)
+            new = known[name] = value if old is None else join(old, value)
+            # The shape of a list may grow at every turn: it is not a reason to go on.
+            if old is None or new.mask != old.mask or new.model != old.model:
+                self._learned = True
+
+    def _with(self, stmt: ast.With | ast.AsyncWith) -> bool:
+        ignores = any(self._ignores_exceptions(item.context_expr) for item in stmt.items)
+        if ignores:
+            self.env.watch()
+            self.env.enter()
+        for item in stmt.items:
+            value = self._eval(item.context_expr)
+            if item.optional_vars is not None:
+                self._assign(item.optional_vars, value)
         left = self._body(stmt.body)
-        stopped = [{}, self.env.changes()]  # it may have stopped anywhere
+        if not ignores:
+            return left
+        self.env.leave()
+        self.env.merge([{}, self.env.unwatch()])  # it may have stopped anywhere
+        return False
+
+    def _ignores_exceptions(self, manager: ast.expr) -> bool:
+        """True for ``contextlib.suppress(...)``, whatever name it is imported as."""
+        dotted = dotted_name(manager.func) if isinstance(manager, ast.Call) else None
+        return dotted is not None and self.names.is_suppress(dotted)
+
+    def _try(self, stmt: ast.Try | ast.TryStar) -> bool:
+        loop = self._loops[-1] if self._loops else None
+        exits = 0 if loop is None else loop.count
+        ends: list[Env] = []  # the ways to reach what follows
+        self.env.watch()  # all but the ``finally``, which may run after any of it
+        self.env.enter()
+        self.env.watch()  # the body alone, for the handlers
+        left = self._body(stmt.body)
+        stopped = self.env.unwatch()
         left = self._body(stmt.orelse) or left
         changes = self.env.leave()
         if not left:
             ends.append(changes)
+        self._handlers(stmt.handlers, stopped, ends)
+        stopped = self.env.unwatch()
+        after = ends or [{}, stopped]
+        if not stmt.finalbody:
+            self.env.merge(after)
+            return not ends
+
+        # Once as if the block had stopped anywhere, and once after its normal ends
+        # to know what follows. Inside another ``finally`` the first reading serves
+        # for both: levels must not multiply the work.
+        around, self._in_finally = self._in_finally, True
+        self.env.enter()
+        self.env.merge([{}, stopped])
+        self.env.enter()
+        left = self._body(stmt.finalbody)
+        changes = self.env.leave()
+        self.env.leave()
+        if loop is not None and loop.count > exits and not left:
+            loop.through(changes)
+        self.env.merge(after)
+        if around:
+            self.env.merge([changes])
+        else:
+            self._body(stmt.finalbody)
+        self._in_finally = around
+        return left or not ends
+
+    def _handlers(self, handlers: list[ast.ExceptHandler], stopped: Env, ends: list[Env]) -> None:
+        """Read the handlers of a body that ``stopped`` anywhere. Adds to ``ends``."""
+        if not handlers:
+            return
         self.env.enter()  # what every handler starts from
-        self.env.merge(stopped)
+        self.env.merge([{}, stopped])
         handled: list[Env] = []
-        for handler in stmt.handlers:
+        for handler in handlers:
             self.env.enter()
             if handler.type is not None:
                 self._eval(handler.type)
@@ -238,8 +401,6 @@ class Walker:
         changes = self.env.leave()
         if handled:
             ends.append(changes)
-        self.env.merge(ends or stopped)
-        return self._body(stmt.finalbody) or not ends
 
     def _match(self, stmt: ast.Match) -> bool:
         subject = Value(self._eval(stmt.subject).mask & TAINT)
@@ -253,7 +414,7 @@ class Walker:
                 else:
                     name = node.name if isinstance(node, (ast.MatchAs, ast.MatchStar)) else None
                 if name is not None:
-                    self.env.set(name, subject)
+                    self._bind(name, subject)
             if case.guard is not None:
                 self._eval(case.guard)
             elif isinstance(case.pattern, ast.MatchAs) and case.pattern.pattern is None:
@@ -273,7 +434,8 @@ class Walker:
             self._eval(decorator)
         index = self.program.index_of[id(node)]
         for name, value in self._defaults(node.args):
-            self._feed(index, name, value)
+            # No call gives it: like a variable of this function, it is not judged there.
+            self._feed(index, name, value, as_own(value))
 
     def _defaults(self, args: ast.arguments) -> list[tuple[str, Value]]:
         positional = [*args.posonlyargs, *args.args]
@@ -318,7 +480,7 @@ class Walker:
 
     def _assign(self, target: ast.expr, value: Value) -> None:
         if isinstance(target, ast.Name):
-            self.env.set(target.id, value)
+            self._bind(target.id, value)
         elif isinstance(target, (ast.Tuple, ast.List)):
             for elt in target.elts:
                 self._assign(elt, Value(value.mask))
@@ -327,7 +489,7 @@ class Walker:
         elif isinstance(target, ast.Attribute):
             self._eval(target.value)
             if (key := _variable(target)) is not None:
-                self.env.set(key, value)
+                self._bind(key, value)
         elif isinstance(target, ast.Subscript):
             self._eval(target.slice)
             self._eval(target.value)
@@ -366,10 +528,10 @@ class Walker:
             container = container.value
         if (key := _variable(container)) is None:
             return
-        old = self._stored(key) or CLEAN
+        old = self._known(key) or CLEAN
         if nested or argvs is UNKNOWN:
             argvs = None if old.argvs is None else UNKNOWN
-        self.env.set(key, Value(old.mask | added & _CONTENT, argvs))
+        self._write(key, Value(old.mask | added & _CONTENT, argvs))
 
     # expressions ------------------------------------------------------------------
 
@@ -430,10 +592,7 @@ class Walker:
             return SOURCE
         if (key := _variable(node)) is not None and (stored := self._stored(key)) is not None:
             return stored
-        if value.model is not None:
-            is_closed, model = self.module.types.field(value.model, node.attr)
-            return CLEAN if is_closed else Value(value.mask & ~TABLE, model=model)
-        return Value(value.mask & ~TABLE)
+        return self._field(value, node.attr)
 
     def _binary(self, node: ast.BinOp) -> Value:
         rights = []
@@ -461,7 +620,8 @@ class Walker:
             for name in ast.walk(generator.target)
             if isinstance(name, ast.Name)
         }
-        hidden = {name: self.env.get(name) for name in targets}
+        hidden = self._hide(targets)
+        self.env.watch()
         for generator in node.generators:
             self._assign_item(generator.target, generator.iter, self._eval(generator.iter))
             for test in generator.ifs:
@@ -478,16 +638,24 @@ class Walker:
         every = (*args.posonlyargs, *args.args, args.vararg, *args.kwonlyargs, args.kwarg)
         given = {arg.arg: CLEAN for arg in every if arg is not None}
         given.update(self._defaults(args))
-        hidden = {name: self.env.get(name) for name in given}
+        hidden = self._hide(given)
+        self.env.watch()
         for name, value in given.items():
-            self.env.set(name, value)
+            self._bind(name, value)
         value = self._eval(node.body)
         self._restore(hidden)
         return Value(value.mask & _CONTENT)
 
+    def _hide(self, names: Iterable[str]) -> dict[str, Value | None]:
+        """What to put back once a scope that has its own ``names`` ends."""
+        fields = self.env.fields
+        return {key: self.env.get(key) for name in names for key in (name, *fields.get(name, ()))}
+
     def _restore(self, hidden: dict[str, Value | None]) -> None:
+        """End a watched scope whose ``hidden`` names do not exist outside."""
         for name, value in hidden.items():
             self.env.set(name, value)
+        self.env.unwatch(hidden)
 
     # calls --------------------------------------------------------------------------
 
@@ -580,16 +748,17 @@ class Walker:
         if signature.kwarg is not None:
             self._feed(target.index, signature.kwarg.arg, Value((spread | other) & _CONTENT))
 
-    def _feed(self, index: int, param: str, value: Value) -> None:
+    def _feed(self, index: int, param: str, value: Value, seen: Value | None = None) -> None:
+        """``param`` may hold ``value``, which its function sees as ``seen``."""
         if value.mask & TAINT:
             self.program.states[self.function.index].feeds.add(index)
         if value != CLEAN:
-            self.program.feed(index, param, as_param(value))
+            self.program.feed(index, param, as_param(value) if seen is None else seen)
 
     def _mutate(self, func: ast.Attribute, node: ast.Call, args: list[Value], given: int) -> None:
         """``cmd.append(x)`` extends the known list; other methods make it unknown."""
         key = _variable(func.value)
-        old = (self._stored(key) if key is not None else None) or CLEAN
+        old = (self._known(key) if key is not None else None) or CLEAN
         if func.attr not in _ADDERS:
             if old.argvs is not None and func.attr not in _READERS:
                 self.env.set(key, Value(old.mask, UNKNOWN))

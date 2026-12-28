@@ -2,7 +2,7 @@
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — versioning: [SemVer](https://semver.org/).
 
-## [0.3.0] - Unreleased
+## [0.3.0] - 2026-12-28
 ### Added
 - Coverage in every report: files read, code no rule reads (by language), files that could not
   be read, MCP tools recognized. `No findings` is printed only when everything was read. SARIF:
@@ -19,6 +19,15 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) — versioning:
   arguments; `asyncio.create_subprocess_*`; functions run by `to_thread`, `run_in_executor`,
   `submit` or `partial`; `executescript`, `read_sql`, `execute_query`; SQLAlchemy `text()`.
 - `FLOW-*`: the parameters of a resource address (`@mcp.resource("log://{name}")`) are input.
+- `FLOW-*`: a `try` block or a `with contextlib.suppress(...)` may stop at any statement. Handlers,
+  `finally` and what follows `suppress` see every value a variable had in the block (ADR-0013).
+- `FLOW-*`: a field written on one path only (`if not args.path: args.path = "."`) keeps the input of
+  its object on the other paths, and a name given another object takes the fields of that object.
+- `FLOW-*`: what a turn of a loop leaves reaches the next ones, also for a loop inside a loop.
+- `FLOW-*`: input in the default value of an inner function (`def inner(p, q=name)`), and what an
+  inner function writes to a `nonlocal` variable (ADR-0013).
+- `DEP-known-vulnerability`: a note names a vulnerability that OSV.dev lists for a dependency but has
+  no record of.
 
 ### Changed
 - `scan` prints text when the output is a terminal. In a pipe or with `--output`, SARIF stays the

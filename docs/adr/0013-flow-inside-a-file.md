@@ -20,10 +20,35 @@ what follows; the same line in one branch only does not. A branch that returns o
 nothing behind. A branch costs what it changes, not what the function holds: it is undone from a
 journal instead of working on a copy of every variable.
 
+**A block may stop anywhere.** An exception can leave from any statement of a `try` body, so its
+handlers start from every value each variable had since the `try` began, nested blocks included. A
+`finally` also runs after an uncaught exception, a `return` or a `raise`: it sees the same, plus
+what the handlers and the `else` gave. What follows the statement sees only its normal ends, the
+body or a handler that finished. To tell the two apart a `finally` is read twice, and once inside
+another `finally`, so that levels do not multiply the work. A `break` or a `continue` takes what the
+`finally` changes to the end of the loop. After `with contextlib.suppress(...)`, under any
+name it is imported as, the code goes on from every value of the block.
+
+**A field is worth what its object says until it is written.** After
+`if not args.path: args.path = "."`, `args.path` may still hold the input: where paths meet, one that
+did not write a field brings the value the field had before, taken from its object. When a name is
+given another object, its fields are those of the new object. One hundred fields are followed for each
+object. The next ones are worth what the object says, and input written to them counts for all of it.
+
+**A turn of a loop reaches the next ones.** What a turn leaves is where the next one may start. The
+outermost loop is read until its turns leave nothing new, twice at least and eight times at most. A
+loop inside it is read once each time, and starts from what its own turns left the time before: nested
+loops do not multiply the work.
+
 **Follow arguments inside a file.** An argument given to a function, method or inner function of
 the same file taints the matching parameter there, with the shape of the argument list
 (`run(["git", "log", x])` stays a warning). The alert is on the dangerous call, once, however many
 tools reach it. What a function returns is still judged as in ADR-0012.
+
+**An inner function shares the variables around it.** A default value (`def inner(p, q=name)`) is
+computed in the function around, so its input counts whatever the call gives. What an inner function
+may write to a `nonlocal` variable, at any point of its body, is added to every value that variable
+has in the functions around it. The order of the calls is not looked at.
 
 **Bounded work.** A function is read again only when one of its parameters, a variable around it,
 or the result of a function it calls has changed. What is known only grows, so this ends. A budget
@@ -93,6 +118,18 @@ to be the first cause of false errors.
 - Programs and libraries that are not in the tables (`paramiko`, `pexpect`, `os.exec*`,
   `os.spawn*`).
 - The arguments of an MCP prompt.
+- A block interrupted inside a context manager that absorbs exceptions, other than a direct call to
+  `contextlib.suppress`: one written in the project, one from another library, or a `suppress(...)`
+  kept in a variable first. It is read as an ordinary `with`, which ends or lets the exception out.
+- Input that needs more than eight turns of a loop to reach a dangerous call, passed from one variable
+  to another at each turn.
+- An inner function knows the last value of a variable of the function around it, not the ones
+  before: with `a = name`, then `a = inner()` where `inner` returns `a`, the input is lost.
+- An object that an inner function changes without `nonlocal` (`items.append(p)`, `job.name = p`), and
+  what one inner function writes to a `nonlocal` variable that another one has just set.
+- An assignment inside an `and` or an `or` is read as always done: after
+  `flag() and (line := "a")`, `line` is taken for `"a"` even if it held input. Real tools hardly ever
+  do this, and keeping the old value would report protected code.
 - `shlex.quote` is trusted wherever the result is placed, also as the name of the program.
 
 ## What we accept to report wrongly
@@ -103,6 +140,18 @@ to be the first cause of false errors.
   members.
 - A call to a function whose name was given to something else in the same scope.
 - A value read from a database with a parameterized query, then used to build another one.
+- A handler that uses a variable given raw input, then a safe value, when nothing between the two
+  can fail. Every statement is assumed to be able to.
+- A value that an inner `finally` always replaces, in the handler of an outer `try`. The same after a
+  loop left by a `break` or a `continue` that goes through the `finally`.
+- A key of a dictionary that held input and is then always replaced (`args["name"] = "a"`). Keys are not
+  followed one by one: a dictionary can be changed through a computed key, `update` or another name,
+  and forgetting its input would lose real flows.
+- A `nonlocal` variable that an inner function gives input to, then made safe in the function around
+  (`line = shlex.quote(line)`): the inner function may run again. The same for a variable of the same
+  name in a function further out.
+- A field made safe on an object, once a call returns that object under the same name
+  (`args = args.model_copy()`). It is read as a new object.
 - A tool whose purpose is to run the SQL or the command it is given. The flow is real; whether it is
   acceptable depends on who can call the tool.
 

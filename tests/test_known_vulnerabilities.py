@@ -90,6 +90,27 @@ def test_unreadable_record_of_a_reported_flaw_adds_no_note():
     assert [(f.level, "PYSEC-2" in f.message) for f in findings] == [("error", False), ("note", True)]
 
 
+def test_a_flaw_announced_without_a_record_is_a_note():
+    listed = [{"id": i} for i in ("GHSA-a", "PYSEC-2", "PYSEC-3")]
+    alert, *notes = _check({}, _FakeVulnProvider(listed, {"GHSA-a": _record()}))
+    assert (alert.level, alert.properties["vuln_id"]) == ("error", "GHSA-a")
+    assert [(n.level, n.properties["vuln_id"]) for n in notes] == [
+        ("note", "PYSEC-2"),
+        ("note", "PYSEC-3"),
+    ]
+    for note in notes:
+        assert note.properties["vuln_id"] in note.message
+        assert '"flask" version "2.0.0"' in note.message
+        assert note.properties["data_unavailable"] is True
+    assert notes[0].fingerprint != notes[1].fingerprint
+
+
+def test_a_missing_record_of_a_reported_flaw_adds_no_note():
+    listed = [{"id": i} for i in ("PYSEC-1", "GHSA-a")]
+    (finding,) = _check({}, _FakeVulnProvider(listed, {"GHSA-a": _record("PYSEC-1")}))
+    assert finding.level == "error"
+
+
 # --- The severity is a word -----------------------------------------------------
 
 VECTOR = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"
