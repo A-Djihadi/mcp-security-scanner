@@ -41,13 +41,13 @@ in ADR-0009, ADR-0012 and ADR-0013.
 
 from __future__ import annotations
 
-import ast
 import heapq
 import re
 from dataclasses import dataclass, field
 from functools import lru_cache
 
 from .module import Function, Module
+from .names import parse_python
 from .values import CLEAN, SOURCE, Value, as_param, join
 from .variables import Env
 from .walker import Hit, Walker
@@ -211,7 +211,7 @@ def _learn(known: Env, found: Env) -> bool:
 
 def count_tool_handlers(source: str) -> int:
     """Number of MCP tool handlers the analysis recognizes. Raises like ``ast.parse``."""
-    tree = ast.parse(source)
+    tree = parse_python(source)
     return len(Module(tree).tools) if _TOOL_WORD.search(source) else 0
 
 
@@ -226,7 +226,7 @@ def _analyze(source: str) -> tuple[TaintFinding, ...]:
     if _SOURCE_WORD.search(source) is None or _SINK_WORD.search(source) is None:
         return ()
     try:
-        tree = ast.parse(source)
+        tree = parse_python(source)
     except (SyntaxError, ValueError):
         return ()
     module = Module(tree)

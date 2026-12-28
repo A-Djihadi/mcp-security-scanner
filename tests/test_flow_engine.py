@@ -69,11 +69,11 @@ def cases(*pairs):
 
 
 def test_one_file_is_analyzed_once_for_all_the_rules(monkeypatch):
-    from mcpsec.taint import analyzer
+    from mcpsec.taint import names
 
     calls = []
-    real = analyzer.ast.parse
-    monkeypatch.setattr(analyzer.ast, "parse", lambda *a, **k: calls.append(a) or real(*a, **k))
+    real = names.ast.parse
+    monkeypatch.setattr(names.ast, "parse", lambda *a, **k: calls.append(a) or real(*a, **k))
     assert levels_of(tool("os.system(name)  # analyzed once")) == [(SHELL, "error")]
     assert len(calls) == 1
     assert taint_rules.FLOWShellInjection().id == SHELL

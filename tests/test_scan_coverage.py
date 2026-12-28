@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
 import tomllib
 from importlib import metadata
 from pathlib import Path
@@ -457,3 +459,22 @@ def test_output_file_is_sarif_even_from_a_terminal(repo, tmp_path, monkeypatch):
     out = tmp_path / "report.sarif"
     cli.main(["scan", str(repo({"a.py": CLEAN_PY})), "--output", str(out)])
     assert json.loads(out.read_text(encoding="utf-8"))["version"] == "2.1.0"
+
+
+# --- The scanned code must not write on the terminal -------------------------------
+
+
+@pytest.mark.parametrize("options", [[], ["-W", "error"]])
+def test_warnings_about_the_scanned_code_are_not_shown(tmp_path, options):
+    code = "import os\nP = '\\d'\n@mcp.tool()\ndef t(name: '\\d'):\n    os.system(name)\n"
+    (tmp_path / "a.py").write_text(code, encoding="utf-8")
+    done = subprocess.run(
+        [sys.executable, *options, "-c", "from mcpsec.cli import main; raise SystemExit(main())"]
+        + ["scan", str(tmp_path), "--format", "text"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.stderr == ""
+    assert done.returncode == 1
+    assert "FLOW-shell-injection" in done.stdout

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 import re
+import warnings
 from typing import Literal
 
 from .values import OWN, SHELL, SQL
@@ -112,8 +113,13 @@ _SQL_START = re.compile(
 
 
 def parse_python(source: str, mode: Literal["exec", "eval"] = "exec") -> ast.Module | ast.Expression:
-    """Parse scanned code. Raises like ``ast.parse``."""
-    return ast.parse(source, mode=mode)
+    """Parse scanned code. Raises like ``ast.parse``.
+
+    Python warns about the code it compiles, on the terminal of whoever runs the scan.
+    """
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return ast.parse(source, mode=mode)
 
 
 def reads_as_sql(text: str) -> bool:
