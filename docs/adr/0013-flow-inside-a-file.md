@@ -66,14 +66,17 @@ to be the first cause of false errors.
 
 - Input that goes through another file, an attribute shared by two methods, a global changed by
   another function, or a table of handlers.
-- A dangerous function under another name (`run = os.system`), or a `partial` completed later.
-- Programs and libraries that are not in the tables (`paramiko`, `pexpect`, `os.exec*`).
+- A dangerous function under another name (`run = os.system`, `getattr(os, "system")`), a
+  `partial` completed later, or a lambda called with the input.
+- Programs and libraries that are not in the tables (`paramiko`, `pexpect`, `os.exec*`,
+  `os.spawn*`).
 - `shlex.quote` is trusted wherever the result is placed, also as the name of the program.
 
 ## What we accept to report wrongly
 
 - A protection inside a helper (`def q(v): return shlex.quote(v)`), and a check against a list of
   allowed values (`if x not in ALLOWED: raise`).
+- A call to a function whose name was given to something else in the same scope.
 - A value read from a database with a parameterized query, then used to build another one.
 - A tool whose purpose is to run the SQL or the command it is given. The flow is real; whether it is
   acceptable depends on who can call the tool.

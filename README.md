@@ -120,8 +120,8 @@ Known limits of the Python analysis:
 
 - Input is followed through the functions of one file. It is lost when it goes through another
   file, an attribute shared by two methods, or a table of handlers.
-- Not recognized: a dangerous function under another name (`run = os.system`), and libraries
-  outside the tables (`paramiko`, `pexpect`, `os.exec*`).
+- Not recognized: a dangerous function under another name (`run = os.system`), a lambda called
+  with the input, and libraries outside the tables (`paramiko`, `pexpect`, `os.exec*`, `os.spawn*`).
 - Reported although it may be safe: input checked against a list of allowed values, or quoted
   inside a helper function.
 - A tool made to run the SQL or the command it receives is reported: the flow is real, and
